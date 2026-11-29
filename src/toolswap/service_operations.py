@@ -10,9 +10,12 @@ from toolswap.contracts import JsonObject
 from toolswap.determinism import stable_id
 from toolswap.service_contracts import (
     MAX_SQLITE_INTEGER,
+    benchmark_read_contracts,
+    fault_note_contracts,
     revised_case_update,
     service_contracts,
     tool_reference,
+    with_simulated_errors,
 )
 from toolswap.service_tools import ToolError, ToolRegistry
 from toolswap.state import StateIntegrityError, persisted_seed
@@ -49,6 +52,22 @@ def _get_account(db: sqlite3.Connection, args: JsonObject) -> JsonObject:
 def _verify_account(db: sqlite3.Connection, args: JsonObject) -> JsonObject:
     account = _get_account(db, args)
     return {"account_id": account["account_id"], "verified": account["verified"]}
+
+
+def _get_account_with_source(db: sqlite3.Connection, args: JsonObject) -> JsonObject:
+    return _get_account(db, args) | {"verification_source": "account_record"}
+
+
+def _list_closed_cases(db: sqlite3.Connection, args: JsonObject) -> JsonObject:
+    _get_account(db, args)
+    cases = [
+        row["case_id"]
+        for row in db.execute(
+            "SELECT case_id FROM cases WHERE account_id = ? AND status = 'closed' ORDER BY case_id",
+            (args["account_id"],),
+        )
+    ]
+    return {"account_id": args["account_id"], "cases": cases}
 
 
 def _get_case_details(db: sqlite3.Connection, args: JsonObject) -> JsonObject:
@@ -90,6 +109,18 @@ def _update_case_revised(db: sqlite3.Connection, args: JsonObject, key: str) -> 
         },
         key,
     )
+
+
+def _update_case_with_status(db: sqlite3.Connection, args: JsonObject, key: str) -> JsonObject:
+    if _get_case_details(db, args)["status"] != args["expected_status"]:
+        raise ToolError("precondition_failed", "Expected case status must match")
+    return _update_case(db, args, key)
+
+
+def _update_case_structured(db: sqlite3.Connection, args: JsonObject, key: str) -> JsonObject:
+    note = args["notes"]
+    assert isinstance(note, dict)
+    return _update_case(db, args | {"notes": note["text"]}, key)
 
 
 def _close_case(db: sqlite3.Connection, args: JsonObject, key: str) -> JsonObject:
@@ -149,6 +180,24 @@ def _transfer_stock(db: sqlite3.Connection, args: JsonObject, *, reserve: bool) 
 
 def _reserve_stock(db: sqlite3.Connection, args: JsonObject, key: str) -> JsonObject:
     return _transfer_stock(db, args, reserve=True)
+
+
+def _reserve_stock_partial(db: sqlite3.Connection, args: JsonObject, key: str) -> JsonObject:
+    stock = _get_stock(db, args)
+    quantity = cast(int, args["quantity"])
+    available = cast(int, stock["available_count"]) - quantity
+    reserved = cast(int, stock["reserved_count"])
+    if available < 0 or reserved + quantity > MAX_SQLITE_INTEGER:
+        raise ToolError(
+            "precondition_failed", "Inventory counts cannot cover the requested transfer"
+        )
+    db.execute(
+        "UPDATE inventory SET available_count = ? WHERE sku = ? AND location = ?",
+        (available, args["sku"], args["location"]),
+    )
+    return _check_write(
+        _get_stock(db, args), stock | {"available_count": available}, "inventory.reserve"
+    )
 
 
 def _release_stock(db: sqlite3.Connection, args: JsonObject, key: str) -> JsonObject:
@@ -243,7 +292,10 @@ def _send_notification(db: sqlite3.Connection, args: JsonObject, key: str) -> Js
 
 
 def build_service_registry(
-    fixtures: Path = FIXTURES, *, include_revised_case: bool = False
+    fixtures: Path = FIXTURES,
+    *,
+    include_revised_case: bool = False,
+    include_fault_fixtures: bool = False,
 ) -> ToolRegistry:
     contracts = service_contracts(fixtures)
     writes = {
@@ -255,22 +307,54 @@ def build_service_registry(
         tool_reference("work_orders.cancel"): _cancel_work_order,
         tool_reference("notifications.send"): _send_notification,
     }
-    if include_revised_case:
+    if include_revised_case or include_fault_fixtures:
         current = next(contract for contract in contracts if contract.tool_id == "cases.update")
         contracts += (revised_case_update(current),)
         writes[tool_reference("cases.update", "2.0.0")] = _update_case_revised
+    reads = {
+        tool_reference("accounts.get"): _get_account,
+        tool_reference("accounts.verify"): _verify_account,
+        tool_reference("cases.get"): _get_case,
+        tool_reference("cases.get", "2.0.0"): _get_case_details,
+        tool_reference("inventory.get_availability"): _get_availability,
+        tool_reference("inventory.get_reservation_state"): _get_reservation,
+        tool_reference("work_orders.get"): _get_work_order,
+        tool_reference("work_orders.get_by_idempotency_key"): _get_work_order_by_key,
+        tool_reference("notifications.get_delivery_status"): _get_delivery_status,
+    }
+    if include_fault_fixtures:
+        contract = next(contract for contract in contracts if contract.tool_id == "accounts.get")
+        runtime = with_simulated_errors(
+            contract,
+            "1.1.0",
+            ("rate_limited", True),
+            ("service_unavailable", True),
+            ("server_error", False),
+        )
+        contracts += (runtime, with_simulated_errors(runtime, "1.2.0", ("tool_deprecated", False)))
+        reads[tool_reference("accounts.get", "1.1.0")] = _get_account
+        reads[tool_reference("accounts.get", "1.2.0")] = _get_account
+        contracts += benchmark_read_contracts(contract)
+        reads[tool_reference("accounts.get", "1.3.0")] = _get_account_with_source
+        reads[tool_reference("cases.list_closed")] = _list_closed_cases
+        current = next(contract for contract in contracts if contract.tool_id == "cases.update")
+        contracts += fault_note_contracts(current)
+        writes.update(
+            {
+                tool_reference("cases.update", "1.1.0"): _update_case,
+                tool_reference("cases.update", "3.0.0"): _update_case_with_status,
+                tool_reference("cases.update", "4.0.0"): _update_case,
+                tool_reference("cases.update", "5.0.0"): _update_case_structured,
+            }
+        )
+        order = next(contract for contract in contracts if contract.tool_id == "work_orders.create")
+        contracts += (with_simulated_errors(order, "1.1.0", ("write_not_run", True)),)
+        writes[tool_reference("work_orders.create", "1.1.0")] = _create_work_order
     return ToolRegistry(
         contracts,
-        reads={
-            tool_reference("accounts.get"): _get_account,
-            tool_reference("accounts.verify"): _verify_account,
-            tool_reference("cases.get"): _get_case,
-            tool_reference("cases.get", "2.0.0"): _get_case_details,
-            tool_reference("inventory.get_availability"): _get_availability,
-            tool_reference("inventory.get_reservation_state"): _get_reservation,
-            tool_reference("work_orders.get"): _get_work_order,
-            tool_reference("work_orders.get_by_idempotency_key"): _get_work_order_by_key,
-            tool_reference("notifications.get_delivery_status"): _get_delivery_status,
-        },
+        reads=reads,
         writes=writes,
+        partial_writes={tool_reference("inventory.reserve"): _reserve_stock_partial}
+        if include_fault_fixtures
+        else None,
     )

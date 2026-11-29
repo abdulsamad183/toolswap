@@ -30,3 +30,5 @@ See the [SQLite service tool checks](docs/service-tools.md) for replacement orde
 See the [M1 demonstration](docs/m1.md) to run both clean SQLite scenarios and inspect their replay and grading evidence.
 
 See the [recovery previews](docs/recovery.md) to reproduce a lost write response, a safe stop, and schema repair.
+
+See the [simulated fault fixtures](docs/faults.md) for versioned fault manifests, clean comparisons, and offline evidence checks.

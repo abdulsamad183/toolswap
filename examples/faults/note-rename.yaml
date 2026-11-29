@@ -1,0 +1,5 @@
+schema_version: 1.0.0
+scenario: {id: service_ops.fault_renamed, version: 1.0.0}
+faults:
+  - transform: {id: rename_field, version: 1.0.0}
+    target: {step: 1, boundary: contract}

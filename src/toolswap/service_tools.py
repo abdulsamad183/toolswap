@@ -3,6 +3,7 @@
 import sqlite3
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from typing import Literal
 
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
@@ -13,6 +14,7 @@ from toolswap.state import EffectOutcome, IdempotencyConflict, StateIntegrityErr
 
 type ReadHandler = Callable[[sqlite3.Connection, JsonObject], JsonObject]
 type WriteHandler = Callable[[sqlite3.Connection, JsonObject, str], JsonObject]
+type WriteFault = Literal["not_run", "partial"]
 
 
 class ToolError(ValueError):
@@ -38,10 +40,15 @@ class ToolRegistry:
         contracts: Iterable[ToolContract],
         reads: Mapping[Reference, ReadHandler],
         writes: Mapping[Reference, WriteHandler],
+        *,
+        partial_writes: Mapping[Reference, WriteHandler] | None = None,
     ):
         self._contracts: dict[Reference, ToolContract] = {}
         self._reads = dict(reads)
         self._writes = dict(writes)
+        self._partial_writes = dict(partial_writes or {})
+        if not self._partial_writes.keys() <= self._writes.keys():
+            raise InputError("partial fixture handlers must have registered write contracts")
         for contract in contracts:
             ref = Reference(id=contract.tool_id, version=contract.version)
             if ref in self._contracts:
@@ -104,12 +111,15 @@ class ToolRegistry:
         arguments: JsonObject,
         *,
         request_key: str | None = None,
+        write_fault: WriteFault | None = None,
     ) -> ToolResult:
         contract = self._resolve(ref)
         try:
             _validate_call(contract, arguments, request_key)
             reader = self._reads.get(ref)
             if reader is not None:
+                if write_fault is not None:
+                    raise StateIntegrityError("write fault requires a write handler")
                 with store.read() as db:
                     observation = reader(db, arguments)
                 _validate_observation(contract, observation)
@@ -118,13 +128,32 @@ class ToolRegistry:
             assert request_key is not None  # Checked against the write contract above.
             key = request_key
             writer = self._writes[ref]
+            if write_fault == "partial":
+                partial = self._partial_writes.get(ref)
+                if partial is None:
+                    raise StateIntegrityError("write has no partial fixture handler")
+                writer = partial
+            if write_fault == "not_run" and not any(
+                mode.code == "write_not_run" for mode in contract.failure_modes
+            ):
+                raise StateIntegrityError("write has no not-run fixture contract")
 
             def mutate(db: sqlite3.Connection) -> EffectOutcome:
+                if write_fault == "not_run":
+                    return EffectOutcome("not_run", {})
                 observation = writer(db, arguments, key)
                 _validate_observation(contract, observation)
-                return EffectOutcome("complete", observation)
+                return EffectOutcome(
+                    "partial" if write_fault == "partial" else "complete", observation
+                )
 
             effect = store.apply_effect(ref, key, arguments, mutate)
+            if effect.status == "not_run":
+                return _failure(
+                    contract,
+                    ToolError("write_not_run", "The write did not apply any effect"),
+                    effect=effect,
+                )
             if effect.status == "partial":
                 return _failure(
                     contract,

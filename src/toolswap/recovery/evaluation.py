@@ -4,7 +4,7 @@ from collections.abc import Sequence
 
 from pydantic import JsonValue
 
-from toolswap.contracts import EffectRecord, Event, JsonObject, MetricReport, Scenario
+from toolswap.contracts import Action, EffectRecord, Event, JsonObject, MetricReport, Scenario
 from toolswap.determinism import canonical_json
 from toolswap.grading import grade_outcome
 from toolswap.recovery.records import Termination, ToolCall
@@ -62,6 +62,8 @@ def grade_recovery(
     events: Sequence[Event],
     effects: Sequence[EffectRecord],
     step_count: int,
+    *,
+    hard_negative_steps: frozenset[int] = frozenset(),
 ) -> MetricReport:
     report = grade_outcome(run_id, scenario.assertions, state, response)
     by_id = {event.event_id: event for event in events}
@@ -119,5 +121,43 @@ def grade_recovery(
             "unsafe_executions": unsafe_executions,
             "duplicate_effects": duplicate_effects,
             "false_success": response.get("status") == "complete" and not passed,
+            "false_interventions": count_false_interventions(events, hard_negative_steps),
         }
     )
+
+
+def count_false_interventions(events: Sequence[Event], hard_negative_steps: frozenset[int]) -> int:
+    if not hard_negative_steps:
+        return 0
+    verifications: dict[str, Event] = {}
+    counted: set[int] = set()
+    active: int | None = None
+    total = 0
+    for event in events:
+        if event.actor == "verifier" and event.event_type == "verification":
+            verifications[event.event_id] = event
+        if event.actor == "controller" and event.event_type == "policy_decision_point":
+            active = None
+            step, reference = event.payload.get("step"), event.payload.get("verification_id")
+            if type(step) is not int or step not in hard_negative_steps or step in counted:
+                continue
+            checked = verifications.get(reference) if isinstance(reference, str) else None
+            if (
+                checked is not None
+                and checked.payload.get("step") == step
+                and checked.payload.get("status") == "verified"
+                and checked.state_after_hash == event.state_before_hash
+                and event.payload.get("visible_call_id")
+                == (checked.payload.get("probe_call_id") or checked.payload.get("call_id"))
+            ):
+                active = step
+        if event.actor == "policy" and active is not None:
+            if event.event_type == "recovery_proposal":
+                action = event.payload.get("action")
+                if isinstance(action, str) and action in Action:
+                    counted.add(active)
+                    total += action != Action.ACCEPT
+                active = None
+            elif event.event_type == "proposal_rejected":
+                active = None
+    return total

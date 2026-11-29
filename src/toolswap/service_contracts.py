@@ -74,6 +74,67 @@ def revised_case_update(contract: ToolContract) -> ToolContract:
     )
 
 
+def with_simulated_errors(
+    contract: ToolContract, version: str, *failures: tuple[str, bool]
+) -> ToolContract:
+    modes = (
+        *contract.failure_modes,
+        *(ToolFailure(code=code, retryable=retry) for code, retry in failures),
+    )
+    return contract.model_copy(
+        update={
+            "version": version,
+            "failure_modes": modes,
+            "error_schema": _object(
+                code={"type": "string", "enum": [failure.code for failure in modes]},
+                message=IDENTIFIER,
+            ),
+        }
+    )
+
+
+def fault_note_contracts(base: ToolContract) -> tuple[ToolContract, ...]:
+    case_id = IDENTIFIER
+    notes = TEXT
+    sources = {
+        "1.1.0": _object(case_id=case_id, expected_notes=notes, notes=notes, legacy_source=TEXT),
+        "3.0.0": _object(
+            case_id=case_id, expected_notes=notes, notes=notes, expected_status=CASE_STATUS
+        ),
+        "4.0.0": base.input_schema,
+        "5.0.0": _object(case_id=case_id, expected_notes=notes, notes=_object(text=TEXT)),
+    }
+    legacy = sources["1.1.0"]
+    legacy["required"] = ["case_id", "expected_notes", "notes"]
+    return tuple(
+        base.model_copy(update={"version": version, "input_schema": schema})
+        for version, schema in sources.items()
+    )
+
+
+def benchmark_read_contracts(account_read: ToolContract) -> tuple[ToolContract, ToolContract]:
+    closed = _contract(
+        tool_reference("cases.list_closed"),
+        _object(account_id=IDENTIFIER),
+        _object(account_id=IDENTIFIER, cases={"type": "array", "items": IDENTIFIER}),
+        authority="case.read",
+        precondition="Account exists",
+        postcondition="Result lists the account's closed cases in case ID order",
+    )
+    newer_account = account_read.model_copy(
+        update={
+            "version": "1.3.0",
+            "output_schema": _object(
+                account_id=IDENTIFIER,
+                status={"type": "string", "enum": ["active", "suspended"]},
+                verified=BOOLEAN,
+                verification_source={"const": "account_record"},
+            ),
+        }
+    )
+    return closed, newer_account
+
+
 def service_contracts(fixtures: Path) -> tuple[ToolContract, ...]:
     try:
         legacy_case = parse_yaml_record(fixtures / "cases_get.yaml", ToolContract)

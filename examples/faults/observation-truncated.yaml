@@ -1,0 +1,6 @@
+schema_version: 1.0.0
+scenario: {id: service_ops.fault_observation, version: 1.0.0}
+faults:
+  - transform: {id: truncated, version: 1.0.0}
+    target: {step: 0, boundary: after_result}
+    parameters: {field: verified}

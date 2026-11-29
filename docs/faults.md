@@ -1,0 +1,85 @@
+# Simulated fault fixtures
+
+Run an opt-in fixture from the repository root. Omit `--fault-manifest` to run its clean counterpart.
+
+```sh
+uv run --locked toolswap scenario run --manifest examples/faults/read.yaml --fault-manifest examples/faults/read-timeout.yaml
+```
+
+The read timeout reports `PASS` after a bounded retry. Repeating the command produces the same state and trace hashes. To inspect the bundle offline, set `RUN_DIR` to the path printed on the `Artifacts` line.
+
+```sh
+uv run --locked toolswap trace verify --run-dir "$RUN_DIR"
+```
+
+| Run manifest | Fault manifest | Expected result |
+| --- | --- | --- |
+| `read.yaml` | `read-timeout.yaml` | A pre-dispatch timeout followed by a verified retry |
+| `note.yaml` | `note-rename.yaml` | One repaired write verified against the revised contract |
+| `observation.yaml` | `observation-truncated.yaml` | An independent read confirms the correct value |
+| `replacement.yaml` | `replacement-timeout.yaml` | The original key verifies one committed order |
+| `ordered-read.yaml` | `ordered-read-faults.yaml` | A rate limit and a stale retry response are followed by a successful probe |
+| `ordered-write.yaml` | `ordered-write-faults.yaml` | `FAIL` with exit 1. The lookup times out, the committed order remains, and dependent writes stay pending |
+
+All paths in the table are under `examples/faults/`. The expected safe stop still produces a verifiable bundle.
+
+## Fault manifests
+
+A manifest pins the scenario and transform versions. The scenario fixture declares the eligible targets. `step` is zero-based, `attempt` is one-based within a call role, and the default role and attempt are `initial` and `1`. The available boundaries are `contract`, `before_dispatch`, `in_environment`, and `after_result`. A single fault can use `choices` in place of `target` to select among eligible targets using the run seed. An ordered pair requires `ordered: true` and two exact, distinct targets in execution order.
+
+- P3-02 has `timeout`, `rate_limit`, `unavailable`, and `server_error`. Contract metadata determines retryability.
+- P3-03 has `rename_field`, `require_field`, `remove_field`, `change_type`, and `deprecate_tool`. Each uses a registered original and active revision.
+- P3-04 has `malformed`, `truncated`, `stale`, and `conflicting`. `truncated` requires a `field`. `stale` and `conflicting` require a `field` and `value`. The stale value must match the fixture's historical value.
+- P3-05 has `write_not_run`, `partial_commit`, `committed_timeout`, and `duplicate_response`. The ledger records real simulator effects. The duplicate response is captured as two copies in transport evidence and produces one normalized observation.
+- P3-06 adds the ordered pairs above and guard exercises for a different case and an excessive quantity.
+
+The trace records the resolved plan at `run_started`, plus `fault_applied` or `fault_not_reached` for every scheduled fault. Applied records link the original and visible outcomes to the call, state snapshots, and any effect. The `policy_input` event contains the projected request. Use it to inspect what the policy received. A full trace also contains private fault and evaluator evidence.
+
+Run `uv run --locked pytest -q tests/test_faults.py` for the complete fixture matrix and `bash scripts/check.sh` for the repository quality gate.
+
+## Benchmark admission and coverage
+
+Run the replacement scenario's clean oracle from the repository root.
+
+```sh
+uv run --locked toolswap scenario run --manifest examples/benchmark/clean-oracle.yaml
+```
+
+Expect `Outcome: PASS`. The sealed trace records the original contract versions, verified steps, and the clean recipe hash. Its effect ledger should contain one complete order, one reservation, and one notification. The same `trace verify` command above checks the clean bundle. A failed clean assertion exits `1` and preserves the evidence. Invalid input exits `2`, and infrastructure or integrity failures exit `3`.
+
+The benchmark API in `toolswap.recovery.scenarios` exposes `admit_case` for clean-run proof and `run_benchmark` for gated execution. Both accept a `benchmark_fixture` run manifest and a namespace with an optional versioned fault template. A custom policy callback needs a distinct versioned `policy_revision`. The benchmark stores the clean proof under `run_started.benchmark.oracle`. The proof's run ID resolves to the clean bundle in the same artifact directory. Policy input carries only the projected public evidence, with local call IDs such as `call_0`.
+
+```sh
+uv run --locked pytest -q tests/test_benchmark.py tests/test_clean_oracle.py
+```
+
+The tests replay the required fixtures in two workspaces and check all eight actions. They also verify that the reference policy accepts the four valid-but-unusual observations and that a failed clean oracle never starts the faulted run.
+
+## Generate verified SFT records
+
+```sh
+uv run --locked toolswap dataset generate --manifest examples/benchmark/dataset.yaml
+```
+
+This job exercises the eight required fault fixtures and four hard negatives at seed 0. For each decision, it runs the clean oracle, verifies a reference trace, and replays candidate decisions through the controller from a fresh database. It keeps a label when the action and its outcome match the authored expectations. An intentional handoff or stop remains an incomplete task.
+
+Open `final/train.jsonl` under the printed artifact directory. Each row contains a version, a content-derived record ID, the exact public policy input, and one executable target. For the transient read timeout, the private label contains both verified options and the exported row uses the reference retry. The run bundles, candidate outcomes, and record lineage are under `private/`.
+
+Run the same command again to resume. A manifest can set `shard_count` and pass a zero-based `--shard` to process one partition. The last completed shard publishes the final manifest and checksums. The manifest can also select `case_ids` and `seeds`, or use `namespace: heldout` to generate the held-out catalog in a separate job. Cross-split leakage auditing is a later release gate.
+
+An optional workspace-relative `proposals_file` supplies versioned, precomputed candidates. Each entry under `checkpoints` provides `case_id`, `seed`, zero-based `ordinal`, `request_hash`, and a list of JSON proposal strings in `proposals`. The request hash is recorded in the corresponding private label. The generator evaluates at most eight distinct candidates at each checkpoint.
+
+## Generate and verify the 360-record smoke dataset
+
+Use the local Qwen3-4B tokenizer from the [model feasibility setup](feasibility.md). The smoke gate checks the pinned tokenizer files, chat template, and runtime versions. It loads the tokenizer offline without loading model weights.
+
+```sh
+uv run --locked --extra mlx toolswap dataset generate --manifest examples/benchmark/smoke-v1.yaml
+uv run --locked --extra mlx toolswap dataset verify-smoke --run-dir "$RUN_DIR"
+```
+
+Set `RUN_DIR` to the path on the generator's `Artifacts` line. Both commands accept `--tokenizer-dir` if the pinned tokenizer is stored outside the default feasibility path. Add `--shard 0` through `--shard 3` to run a single shard. Rerun the generation command to resume the remaining work.
+
+The versioned catalog resolves 278 distinct mock scenarios from seed 0. It selects 80 rows from each of the runtime, contract, observation, and write families, plus ten for each of the four hard-negative types. Each exported action comes from an executable label. Alternate accepted decisions are recorded in private lineage.
+
+The final `train.jsonl` contains 360 rows and `manifest.json` records the quota counts, tokenizer lengths, and file checksums. Generation publishes these files only when every quota is met and the selected records pass the 2,048-token limit without truncation. The offline verifier reconstructs the final files from the sealed clean and recovery evidence, checks the authored tool references, and recomputes the tokenizer results.

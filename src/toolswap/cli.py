@@ -11,9 +11,11 @@ from pydantic import ValidationError
 from toolswap.config import InputError, parse_yaml_record, resolve_config, validation_summary
 from toolswap.contracts import ToolContract
 from toolswap.determinism import canonical_json
+from toolswap.recovery.dataset import generate_dataset, verify_smoke_dataset
 from toolswap.recovery.evidence import verify_bundle
+from toolswap.recovery.smoke_gate import TOKENIZER_DIRECTORY, SmokeShortfall
 from toolswap.replay import ArtifactError
-from toolswap.scenario import run_scenario
+from toolswap.scenario import FIXTURES, run_scenario
 
 app = typer.Typer(
     help="Local reliability benchmark for stateful tool failures.", add_completion=False
@@ -22,10 +24,12 @@ config_app = typer.Typer(help="Resolve run configuration.")
 contract_app = typer.Typer(help="Validate versioned tool contracts.")
 scenario_app = typer.Typer(help="Run a local mock scenario.")
 trace_app = typer.Typer(help="Inspect local recovery evidence.")
+dataset_app = typer.Typer(help="Generate verified synthetic recovery records.")
 app.add_typer(config_app, name="config")
 app.add_typer(contract_app, name="contract")
 app.add_typer(scenario_app, name="scenario")
 app.add_typer(trace_app, name="trace")
+app.add_typer(dataset_app, name="dataset")
 
 
 def _failure(error: InputError | ValidationError | OSError) -> typer.Exit:
@@ -59,11 +63,14 @@ def contract_validate(path: Path) -> None:
 
 
 @scenario_app.command("run")
-def scenario_run(manifest: Annotated[Path, typer.Option("--manifest")]) -> None:
+def scenario_run(
+    manifest: Annotated[Path, typer.Option("--manifest")],
+    fault_manifest: Annotated[Path | None, typer.Option("--fault-manifest")] = None,
+) -> None:
     """Run a bundled scenario and write replay evidence."""
     root = Path.cwd()
     try:
-        result = run_scenario(manifest, root)
+        result = run_scenario(manifest, root, fault_path=fault_manifest)
     except ArtifactError as exc:
         typer.echo(f"Artifact integrity error: {exc}", err=True)
         raise typer.Exit(3) from None
@@ -101,6 +108,60 @@ def trace_verify(
         typer.echo(f"Artifact integrity error: {reason}", err=True)
         raise typer.Exit(3) from None
     typer.echo(f"Integrity: PASS\nTrace hash: {digest}")
+
+
+@dataset_app.command("generate")
+def dataset_generate(
+    manifest: Annotated[Path, typer.Option("--manifest")],
+    shard: Annotated[int | None, typer.Option("--shard")] = None,
+    tokenizer_dir: Annotated[Path | None, typer.Option("--tokenizer-dir")] = None,
+) -> None:
+    """Generate or resume a local dataset job."""
+    root = Path.cwd().resolve()
+    try:
+        result = generate_dataset(
+            manifest, root, FIXTURES, shard=shard, tokenizer_dir=tokenizer_dir
+        )
+    except SmokeShortfall as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from None
+    except ArtifactError as exc:
+        typer.echo(f"Dataset evidence error: {exc}", err=True)
+        raise typer.Exit(3) from None
+    except sqlite3.Error as exc:
+        typer.echo(f"SQLite infrastructure failure ({type(exc).__name__}).", err=True)
+        raise typer.Exit(3) from None
+    except (InputError, ValidationError, OSError) as exc:
+        raise _failure(exc) from None
+    typer.echo(f"Artifacts: {result.job_dir.relative_to(root)}")
+    if result.manifest is None:
+        typer.echo("Shard complete. Waiting for remaining shards.")
+        return
+    typer.echo(f"Manifest: {result.manifest.relative_to(root)}")
+    typer.echo(f"Records: {result.record_count}")
+    if not result.record_count:
+        raise typer.Exit(1)
+
+
+@dataset_app.command("verify-smoke")
+def dataset_verify_smoke(
+    run_dir: Annotated[Path, typer.Option("--run-dir")],
+    tokenizer_dir: Annotated[Path | None, typer.Option("--tokenizer-dir")] = None,
+) -> None:
+    """Verify smoke records, tokenizer results, and lineage from sealed artifacts."""
+    try:
+        result = verify_smoke_dataset(
+            run_dir.resolve(), FIXTURES, tokenizer_dir or Path.cwd() / TOKENIZER_DIRECTORY
+        )
+    except SmokeShortfall as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from None
+    except ArtifactError as exc:
+        typer.echo(f"Dataset evidence error: {exc}", err=True)
+        raise typer.Exit(3) from None
+    except (InputError, ValidationError, OSError) as exc:
+        raise _failure(exc) from None
+    typer.echo(f"Integrity: PASS\nRecords: {result.record_count}")
 
 
 def main() -> None:

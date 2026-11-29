@@ -83,7 +83,7 @@ def run_directory(root: Path, artifacts_dir: str, run_id: str) -> Path:
     return artifact_root / "runs" / run_id
 
 
-def _verify_artifacts(folder: Path, expected: dict[str, bytes]) -> None:
+def verify_artifacts(folder: Path, expected: dict[str, bytes]) -> None:
     if folder.is_symlink() or not folder.is_dir():
         raise ArtifactError("run directory is invalid")
     for relative, data in expected.items():
@@ -108,7 +108,7 @@ def _verify_artifacts(folder: Path, expected: dict[str, bytes]) -> None:
 
 def publish_artifacts(folder: Path, expected: dict[str, bytes]) -> None:
     if folder.exists() or folder.is_symlink():
-        _verify_artifacts(folder, expected)
+        verify_artifacts(folder, expected)
         return
     folder.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=folder.parent) as scratch:
@@ -122,4 +122,4 @@ def publish_artifacts(folder: Path, expected: dict[str, bytes]) -> None:
         except OSError as exc:
             if exc.errno not in {EEXIST, ENOTEMPTY}:
                 raise
-            _verify_artifacts(folder, expected)
+            verify_artifacts(folder, expected)
