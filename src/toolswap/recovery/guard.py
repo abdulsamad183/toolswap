@@ -131,9 +131,15 @@ def _repair_provenance(context: GuardContext, args: JsonObject) -> tuple[str | N
                 "call_id": read.call.call_id,
                 "field": binding.source_field,
             }
-        if binding.source_field not in source or (
-            canonical_json(source[binding.source_field]) != canonical_json(args[field_name])
-        ):
+        if binding.source_field not in source:
+            return field_name, sources
+        expected = source[binding.source_field]
+        if binding.conversion == "wrap_text":
+            if not isinstance(expected, str):
+                return field_name, sources
+            expected = {"text": expected}
+            reference["conversion"] = binding.conversion
+        if canonical_json(expected) != canonical_json(args[field_name]):
             return field_name, sources
         sources[field_name] = reference
     return None, sources

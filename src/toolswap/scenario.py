@@ -21,6 +21,7 @@ from toolswap.contracts import (
 from toolswap.determinism import canonical_json, content_hash, stable_id
 from toolswap.grading import evaluate_assertion
 from toolswap.m1 import run_clean_scenario
+from toolswap.recovery.faults import FaultManifest
 from toolswap.recovery.scenarios import POLICY as RECOVERY_POLICY
 from toolswap.recovery.scenarios import run_recovery
 from toolswap.replay import (
@@ -71,8 +72,11 @@ def _stub_proposal(observation: JsonObject) -> bytes:
     return canonical_json(decision.model_dump(mode="json"))
 
 
-def run_scenario(path: Path, root: Path) -> ScenarioRun:
+def run_scenario(path: Path, root: Path, *, fault_path: Path | None = None) -> ScenarioRun:
     manifest = resolve_config(path, root)
+    if fault_path is not None:
+        fault_manifest = parse_yaml_record(fault_path, FaultManifest)
+        return run_recovery(manifest, root, FIXTURES, fault_manifest=fault_manifest)
     if manifest.scenario == CASE_READ:
         return _run_feasibility(manifest, root)
     if manifest.policy == RECOVERY_POLICY:

@@ -1,7 +1,9 @@
 """Versioned recovery data and trusted fixture definitions."""
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
+
+from pydantic import SerializerFunctionWrapHandler, model_serializer
 
 from toolswap.contracts import (
     SCHEMA_VERSION,
@@ -65,6 +67,11 @@ class PolicyInput(VersionedRecord):
     history: tuple[Observation, ...]
 
 
+class FaultPolicyInput(PolicyInput):
+    constraints: tuple[str, ...]
+    input_schemas: dict[str, JsonObject]
+
+
 @dataclass(frozen=True)
 class Refusal:
     """Explicit adapter signal. Refusal text remains inert proposal data."""
@@ -107,6 +114,14 @@ class RepairField(VersionedRecord):
     field: str
     source_field: str
     source_tool: Reference | None = None
+    conversion: Literal["wrap_text"] | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_default_conversion(self, serialize: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        result: dict[str, Any] = serialize(self)
+        if self.conversion is None:
+            result.pop("conversion", None)
+        return result
 
 
 class Step(VersionedRecord):

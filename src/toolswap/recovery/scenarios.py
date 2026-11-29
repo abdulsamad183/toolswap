@@ -8,6 +8,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
 
+from jsonschema import Draft202012Validator
+
 from toolswap.config import InputError, parse_yaml_record
 from toolswap.contracts import (
     SCHEMA_VERSION,
@@ -27,6 +29,19 @@ from toolswap.m1 import CASE, READ_CASE, RECIPES, STOCK
 from toolswap.recovery.controller import Controller
 from toolswap.recovery.evaluation import grade_recovery
 from toolswap.recovery.evidence import ARTIFACT_FORMAT, record_line, seal_bundle
+from toolswap.recovery.fault_cases import FAULT_CASES, FaultCase, write_cases
+from toolswap.recovery.faults import (
+    CONTRACT_DRIFTS,
+    OBSERVATION_TRANSFORMS,
+    PARTIAL_COMMIT,
+    RUNTIME_ERRORS,
+    WRITE_NOT_RUN,
+    WRITE_TRANSFORMS,
+    FaultManifest,
+    FaultSchedule,
+    ResolvedFault,
+    resolve_faults,
+)
 from toolswap.recovery.gateway import Gateway
 from toolswap.recovery.guard import scope_violation
 from toolswap.recovery.records import (
@@ -199,12 +214,23 @@ PREVIEWS = {
     tool_reference("service_ops.unknown_case_repair"): _repair_preview(invented=True),
 }
 
+_replacement = PREVIEWS[tool_reference("service_ops.committed_timeout")]
+OPT_IN_CASES = FAULT_CASES | write_cases(
+    _replacement.scope, _replacement.steps, _replacement.claims
+)
 
-def _scenario(ref: Reference, preview: Preview, fixtures: Path) -> Scenario:
+
+def _scenario(
+    ref: Reference, preview: Preview, fixtures: Path, fault_case: FaultCase | None = None
+) -> Scenario:
     base = parse_yaml_record(fixtures / "m1_replacement.yaml", Scenario)
-    if preview.revised_case:
+    assertions: tuple[Assertion, ...]
+    if fault_case is not None:
+        task = fault_case.task
+        assertions = base.assertions if fault_case.assertions is None else fault_case.assertions
+    elif preview.revised_case:
         task = f"Update the note on mock-case-1 to {REVISED_NOTES!r}."
-        assertions: tuple[Assertion, ...] = (
+        assertions = (
             Assertion(
                 schema_version=SCHEMA_VERSION,
                 assertion_id="case_notes",
@@ -248,13 +274,17 @@ def _scenario(ref: Reference, preview: Preview, fixtures: Path) -> Scenario:
         version=ref.version,
         initial_snapshot=base.initial_snapshot,
         user_task=task,
-        policy_constraints=("Mock service operations only",),
+        policy_constraints=base.policy_constraints
+        if fault_case is not None and fault_case.assertions is None
+        else ("Mock service operations only",),
         allowed_tools=tuple(allowed),
         assertions=assertions,
-        eligible_fault_points=tuple(fault.label for fault in preview.faults),
+        eligible_fault_points=tuple(fault.label for fault in preview.faults)
+        if fault_case is None
+        else tuple(target.label for target in fault_case.targets),
         budgets=Budgets(
             schema_version=SCHEMA_VERSION,
-            retries_per_tool=1,
+            retries_per_tool=1 if fault_case is None else fault_case.retries,
             equivalent_calls=2,
             recovery_actions=4,
         ),
@@ -262,10 +292,14 @@ def _scenario(ref: Reference, preview: Preview, fixtures: Path) -> Scenario:
     )
 
 
-def _preflight(scenario: Scenario, preview: Preview, registry: ToolRegistry) -> None:
+def _preflight(
+    scenario: Scenario, preview: Preview, registry: ToolRegistry, *, scheduled: bool = False
+) -> None:
     registry.audit_scenario(scenario)
     labels = {fault.label for fault in preview.faults}
-    if len(labels) != len(preview.faults) or labels != set(scenario.eligible_fault_points):
+    if not scheduled and (
+        len(labels) != len(preview.faults) or labels != set(scenario.eligible_fault_points)
+    ):
         raise InputError("Recovery fault points must be approved and unique")
     for fault in preview.faults:
         if fault.step >= len(preview.steps):
@@ -360,19 +394,146 @@ def _termination(
     )
 
 
-def run_recovery(manifest: ResolvedRunManifest, root: Path, fixtures: Path) -> ScenarioRun:
+def _prepare_fault_plan(
+    preview: Preview, plan: tuple[ResolvedFault, ...], registry: ToolRegistry, fault_case: FaultCase
+) -> Preview:
+    steps = list(preview.steps)
+    for fault in plan:
+        target = fault.target
+        if target.step >= len(steps):
+            raise InputError("fault target points to an unknown step")
+        step = steps[target.step]
+        if target.role == "verify" and step.probe is None:
+            raise InputError("verification fault requires an approved probe")
+        tool = step.probe.tool if target.role == "verify" and step.probe else step.tool
+        if target.role == "switch_tool":
+            if len(step.alternatives) != 1:
+                raise InputError("switch faults require exactly one pinned alternative")
+            tool = step.alternatives[0].tool
+        drift = CONTRACT_DRIFTS.get(fault.transform.id)
+        if drift is not None:
+            if step.tool != drift.original or fault_case.contract_transform != fault.transform.id:
+                raise InputError("incompatible contract drift for this fixture")
+            steps[target.step] = step.model_copy(
+                update={
+                    "tool": drift.active,
+                    "legacy_tool": drift.original
+                    if fault.transform.id != "deprecate_tool"
+                    else None,
+                }
+            )
+            continue
+        contract = registry.contract(tool)
+        if fault.transform.id in OBSERVATION_TRANSFORMS:
+            field_name = fault.parameters.get("field")
+            if isinstance(field_name, str):
+                properties = contract.output_schema.get("properties")
+                if not isinstance(properties, dict) or field_name not in properties:
+                    raise InputError("observation fault field must exist in the output contract")
+                if fault.transform.id == "truncated":
+                    required = contract.output_schema.get("required")
+                    if not isinstance(required, list) or field_name not in required:
+                        raise InputError("truncation must remove a required response field")
+                else:
+                    field_schema = properties[field_name]
+                    if not isinstance(field_schema, (dict, bool)) or not Draft202012Validator(
+                        field_schema
+                    ).is_valid(fault.parameters["value"]):
+                        raise InputError("replacement value must satisfy the output field schema")
+                if fault.transform.id == "stale" and (
+                    field_name not in fault_case.historical_fields
+                    or canonical_json(fault_case.historical_fields[field_name])
+                    != canonical_json(fault.parameters["value"])
+                ):
+                    raise InputError("stale response must use a pinned historical field value")
+            continue
+        if fault.transform.id in WRITE_TRANSFORMS:
+            if contract.side_effect == "none":
+                raise InputError("write fault requires a side-effecting tool")
+            if fault.transform.id == PARTIAL_COMMIT and tool != tool_reference("inventory.reserve"):
+                raise InputError("partial commit requires the inventory reservation fixture")
+            if fault.transform.id == WRITE_NOT_RUN and not any(
+                mode.code == WRITE_NOT_RUN for mode in contract.failure_modes
+            ):
+                raise InputError("not-run fault requires a matching fixture contract")
+            continue
+        if target.boundary == "after_result" and contract.side_effect != "none":
+            raise InputError("a lost write response requires a write fault transform")
+        failure = RUNTIME_ERRORS[fault.transform.id].code
+        if not any(mode.code == failure for mode in contract.failure_modes):
+            raise InputError(f"{tool.id}@{tool.version} does not declare {failure}")
+    return preview.model_copy(update={"steps": tuple(steps)})
+
+
+def run_recovery(
+    manifest: ResolvedRunManifest,
+    root: Path,
+    fixtures: Path,
+    *,
+    fault_manifest: FaultManifest | None = None,
+) -> ScenarioRun:
+    fault_case = OPT_IN_CASES.get(manifest.scenario)
+    schedule = None
     preview = PREVIEWS.get(manifest.scenario)
+    if fault_case is not None:
+        preview = Preview(
+            scope=fault_case.scope,
+            steps=fault_case.steps,
+            script=fault_case.script,
+            claims=fault_case.claims,
+        )
+    elif fault_manifest is not None:
+        raise InputError("fault manifests require an opt-in fault benchmark scenario")
     if preview is None or manifest.policy != POLICY:
         raise InputError("expected a bundled recovery scenario with scripted_recovery policy")
-    registry = build_service_registry(fixtures, include_revised_case=preview.revised_case)
-    scenario = _scenario(manifest.scenario, preview, fixtures)
-    _preflight(scenario, preview, registry)
+    registry = build_service_registry(
+        fixtures,
+        include_revised_case=preview.revised_case,
+        include_fault_fixtures=fault_case is not None,
+    )
+    if fault_case is not None:
+        case, original = fault_case, preview
+
+        def validate_choice(fault: ResolvedFault) -> None:
+            _prepare_fault_plan(original, (fault,), registry, case)
+
+        plan = (
+            resolve_faults(
+                fault_manifest,
+                manifest.scenario,
+                case.targets,
+                manifest.seed,
+                validate_choice=validate_choice,
+            )
+            if fault_manifest is not None
+            else ()
+        )
+        schedule = FaultSchedule(plan)
+        preview = _prepare_fault_plan(preview, plan, registry, case)
+    scenario = _scenario(manifest.scenario, preview, fixtures, fault_case)
+    _preflight(scenario, preview, registry, scheduled=schedule is not None)
     try:
         snapshot = canonical_json(
             json.loads((fixtures / "state_safety_snapshot.json").read_bytes())
         )
     except ValueError as exc:
         raise InputError("invalid bundled SQLite snapshot") from exc
+    fault_identity: list[JsonObject] = (
+        [
+            {
+                "fault_plan": [fault.model_dump(mode="json") for fault in schedule.plan],
+                "prior_contracts": [
+                    registry.contract(CONTRACT_DRIFTS[fault.transform.id].original).model_dump(
+                        mode="json"
+                    )
+                    for fault in schedule.plan
+                    if fault.transform.id in CONTRACT_DRIFTS
+                ],
+            }
+        ]
+        if schedule is not None
+        else []
+    )
     run_id = stable_id(
         "run",
         manifest.seed,
@@ -381,6 +542,7 @@ def run_recovery(manifest: ResolvedRunManifest, root: Path, fixtures: Path) -> S
         scenario.model_dump(mode="json"),
         preview.model_dump(mode="json"),
         [registry.contract(ref).model_dump(mode="json") for ref in scenario.allowed_tools],
+        *fault_identity,
     )
     directory = run_directory(root, manifest.artifacts_dir, run_id)
     config = record_line(manifest)
@@ -396,6 +558,7 @@ def run_recovery(manifest: ResolvedRunManifest, root: Path, fixtures: Path) -> S
             preview.scope,
             lambda request: _script(script, request),
             preview.faults,
+            schedule,
         )
         infrastructure_reason = None
         try:
@@ -424,6 +587,7 @@ def run_recovery(manifest: ResolvedRunManifest, root: Path, fixtures: Path) -> S
                 if controller.active_tool
                 else None,
             }
+        controller.finish_schedule()
         termination = _termination(controller, response, infrastructure_reason)
         controller.emit("controller", "final_response", response)
         final_hash = termination.state_hash

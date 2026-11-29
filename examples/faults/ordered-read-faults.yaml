@@ -1,0 +1,9 @@
+schema_version: 1.0.0
+scenario: {id: service_ops.fault_ordered_read, version: 1.0.0}
+ordered: true
+faults:
+  - transform: {id: rate_limit, version: 1.0.0}
+    target: {step: 1, boundary: before_dispatch}
+  - transform: {id: stale, version: 1.0.0}
+    target: {step: 1, role: retry, boundary: after_result}
+    parameters: {field: verified, value: false}

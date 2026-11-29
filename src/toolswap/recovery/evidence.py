@@ -1,9 +1,10 @@
 """Seal and verify recovery artifacts without running the environment."""
 
+from collections import Counter
 from pathlib import Path
 from typing import Final, Literal
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from toolswap.config import InputError
 from toolswap.contracts import (
@@ -16,10 +17,26 @@ from toolswap.contracts import (
     MetricReport,
     ResolvedRunManifest,
     StateReference,
+    ToolContract,
     VersionedRecord,
 )
 from toolswap.determinism import canonical_json, content_hash, stable_id
 from toolswap.recovery.evaluation import dispatch_is_authorized, verified_steps
+from toolswap.recovery.faults import (
+    COMMITTED_TIMEOUT,
+    CONTRACT_DRIFTS,
+    DEPRECATED_CODE,
+    DUPLICATE_RESPONSE,
+    OBSERVATION_TRANSFORMS,
+    PARTIAL_COMMIT,
+    RUNTIME_ERRORS,
+    WRITE_NOT_RUN,
+    WRITE_TRANSFORMS,
+    ResolvedFault,
+    follows,
+    transform_boundaries,
+    validate_parameters,
+)
 from toolswap.recovery.records import Observation, Termination, ToolCall, Verification
 from toolswap.replay import ArtifactError
 from toolswap.state_snapshots import decode_snapshot
@@ -233,6 +250,207 @@ def _check_call_links(
     _require(infrastructure or results == attempts.keys(), "tool attempt has no result")
 
 
+def _check_fault_detail(
+    fault: ResolvedFault, event: Event, visible: Observation, effect: EffectRecord | None
+) -> None:
+    transform = fault.transform.id
+    payload = event.payload
+    original = payload["original"]
+    code = (visible.error or {}).get("code")
+    if isinstance(original, dict):
+        _require(set(original) == {"result", "error"}, "invalid original tool outcome")
+        _require(
+            isinstance(original["result"], dict)
+            and original["error"] is None
+            or original["result"] is None
+            and isinstance(original["error"], dict),
+            "original tool outcome must contain a result or an error",
+        )
+        if effect is not None and effect.status == "complete":
+            _require(original["result"] == effect.result, "original result differs from its effect")
+    elif original is not None:
+        raise ArtifactError("invalid original tool outcome")
+
+    if transform in RUNTIME_ERRORS:
+        _require(
+            code == RUNTIME_ERRORS[transform].code and visible.result is None,
+            "runtime error differs from the fault transform",
+        )
+    if transform in CONTRACT_DRIFTS:
+        drift = CONTRACT_DRIFTS[transform]
+        for contract_field, reference in (
+            ("original_contract", drift.original),
+            ("active_contract", drift.active),
+        ):
+            contract = ToolContract.model_validate_json(canonical_json(payload.get(contract_field)))
+            _require(
+                (contract.tool_id, contract.version) == (reference.id, reference.version),
+                "contract evidence refers to the wrong tool revision",
+            )
+        wanted = DEPRECATED_CODE if transform == "deprecate_tool" else "invalid_arguments"
+        _require(
+            visible.call.tool == drift.active and code == wanted,
+            "contract drift did not reject the expected call",
+        )
+    if transform in OBSERVATION_TRANSFORMS:
+        if not isinstance(original, dict) or not isinstance(original["result"], dict):
+            raise ArtifactError("observation fault requires an original result")
+        raw = original["result"]
+        if transform == "malformed":
+            _require(
+                code == "invalid_observation"
+                and visible.result is None
+                and payload.get("raw_response") == '{"result":',
+                "invalid malformed response evidence",
+            )
+            return
+        field = fault.parameters["field"]
+        assert isinstance(field, str)
+        _require(field in raw, "observation fault changes an unknown field")
+        if transform == "truncated":
+            _require(
+                code == "invalid_observation"
+                and visible.result is None
+                and payload.get("modified_result") == {k: v for k, v in raw.items() if k != field},
+                "truncated result disagrees with the original",
+            )
+        else:
+            _require(
+                code is None
+                and payload.get("altered_field") == field
+                and visible.result == raw | {field: fault.parameters["value"]}
+                and canonical_json(raw) != canonical_json(visible.result),
+                "modified result disagrees with the fault transform",
+            )
+    if transform in WRITE_TRANSFORMS:
+        status = {WRITE_NOT_RUN: "not_run", PARTIAL_COMMIT: "partial"}.get(transform, "complete")
+        _require(
+            effect is not None and effect.status == status,
+            "write fault disagrees with the ledger status",
+        )
+        assert effect is not None
+        if transform == COMMITTED_TIMEOUT:
+            _require(
+                code == "timeout" and visible.result is None,
+                "committed timeout exposes the write reply",
+            )
+        elif transform == DUPLICATE_RESPONSE:
+            _require(
+                code is None
+                and visible.result == effect.result
+                and payload.get("response_copies") == [effect.result, effect.result],
+                "invalid duplicate response evidence",
+            )
+        else:
+            code_expected = WRITE_NOT_RUN if transform == WRITE_NOT_RUN else "partial_effect"
+            _require(
+                code == code_expected and visible.result is None,
+                "write fault failed to report its recorded outcome",
+            )
+
+
+def _check_fault_links(events: list[Event], effects: list[EffectRecord]) -> None:
+    recorded = [
+        event for event in events if event.event_type in {"fault_applied", "fault_not_reached"}
+    ]
+    start = events[1].payload
+    if "fault_plan" not in start:
+        _require(
+            not recorded
+            and not any(
+                event.event_type == "tool_attempt" and "coordinate" in event.payload
+                for event in events
+            ),
+            "fault evidence has no resolved plan",
+        )
+        return
+    plan = TypeAdapter(tuple[ResolvedFault, ...]).validate_json(canonical_json(start["fault_plan"]))
+    _require(len(plan) == len(recorded), "resolved fault plan differs from recorded outcomes")
+    _require(
+        len(plan) <= 2 and (len(plan) < 2 or follows(plan[0].target, plan[1].target)),
+        "invalid resolved fault ordering",
+    )
+    allowed = start.get("eligible_fault_points")
+    _require(isinstance(allowed, list), "fault plan has no eligible targets")
+    assert isinstance(allowed, list)
+    by_id = {event.event_id: event for event in events}
+    attempts: dict[str, Event] = {}
+    counts: Counter[tuple[int, str]] = Counter()
+    step = -1
+    for attempt in events:
+        if attempt.event_type == "tool_attempt":
+            call = ToolCall.model_validate(attempt.payload.get("call"))
+            ref = attempt.payload.get("authorization_id")
+            assert isinstance(ref, str)  # Checked by _check_call_links.
+            authorization = by_id[ref]
+            if authorization.event_type == "initial_authorization":
+                value = authorization.payload.get("step")
+                if type(value) is not int or value <= step:
+                    raise ArtifactError("invalid step for fault-enabled attempt")
+                step = value
+                role = "initial"
+            else:
+                guard = authorization.payload.get("evidence")
+                action = guard.get("action") if isinstance(guard, dict) else None
+                if action not in ("VERIFY", "RETRY", "REPAIR_ARGUMENTS", "SWITCH_TOOL") or step < 0:
+                    raise ArtifactError("invalid recovery action for fault-enabled attempt")
+                assert isinstance(action, str)
+                role = action.lower()
+            counts[step, role] += 1
+            _require(
+                canonical_json(attempt.payload.get("coordinate"))
+                == canonical_json([step, role, counts[step, role]]),
+                "fault-enabled attempt has the wrong coordinate",
+            )
+            attempts[call.call_id] = attempt
+    by_effect = {effect.effect_id: effect for effect in effects}
+    missed = False
+    last_result = 1
+    for fault, event in zip(plan, recorded, strict=True):
+        payload = event.payload
+        validate_parameters(fault.transform.id, fault.parameters)
+        _require(
+            payload.get("fault") == fault.model_dump(mode="json")
+            and fault.target.label in allowed
+            and event.actor == "environment",
+            "fault evidence differs from resolved placement",
+        )
+        _require(
+            fault.transform.version == SCHEMA_VERSION
+            and fault.target.boundary in transform_boundaries(fault.transform.id),
+            "unknown or incompatible resolved fault transform",
+        )
+        if event.event_type == "fault_not_reached":
+            _require(set(payload) == {"fault"}, "unreached fault contains applied evidence")
+            missed = True
+            continue
+        ref = payload.get("result_event_id")
+        result = by_id.get(ref) if isinstance(ref, str) else None
+        if result is None or not last_result < result.sequence < event.sequence or missed:
+            raise ArtifactError("fault has no preceding result in order")
+        _require(result.event_type == "tool_result", "fault must reference a tool result")
+        last_result = result.sequence
+        visible = Observation.model_validate(result.payload.get("visible"))
+        attempt = attempts[visible.call.call_id]
+        entered = fault.target.boundary in {"after_result", "in_environment"}
+        _require(
+            attempt.payload.get("coordinate") == list(fault.target.call)
+            and payload.get("before") == result.state_before_hash
+            and payload.get("after") == result.state_after_hash == event.state_after_hash
+            and payload.get("entered_environment") is result.payload.get("entered_environment")
+            and payload.get("entered_environment") is entered
+            and payload.get("effect_id") == result.payload.get("effect_id")
+            and payload.get("visible") == result.payload.get("visible")
+            and "original" in payload
+            and (payload["original"] is not None) == entered,
+            "fault evidence disagrees with its tool result",
+        )
+        effect_id = payload.get("effect_id")
+        _check_fault_detail(
+            fault, event, visible, by_effect.get(effect_id) if isinstance(effect_id, str) else None
+        )
+
+
 def _check_outcome(
     events: list[Event], artifacts: dict[str, bytes], effects: list[EffectRecord], seed: int
 ) -> None:
@@ -268,6 +486,7 @@ def _check_outcome(
         "completed run is missing verified steps",
     )
     _check_call_links(events, effects, seed, infrastructure)
+    _check_fault_links(events, effects)
 
 
 def verify_bundle(folder: Path, expected_trace_hash: str | None = None) -> str:

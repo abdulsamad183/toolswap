@@ -59,11 +59,14 @@ def contract_validate(path: Path) -> None:
 
 
 @scenario_app.command("run")
-def scenario_run(manifest: Annotated[Path, typer.Option("--manifest")]) -> None:
+def scenario_run(
+    manifest: Annotated[Path, typer.Option("--manifest")],
+    fault_manifest: Annotated[Path | None, typer.Option("--fault-manifest")] = None,
+) -> None:
     """Run a bundled scenario and write replay evidence."""
     root = Path.cwd()
     try:
-        result = run_scenario(manifest, root)
+        result = run_scenario(manifest, root, fault_path=fault_manifest)
     except ArtifactError as exc:
         typer.echo(f"Artifact integrity error: {exc}", err=True)
         raise typer.Exit(3) from None

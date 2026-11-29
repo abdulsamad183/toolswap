@@ -62,6 +62,7 @@ def verify(
         or visible.call.tool != step.probe.tool
         or canonical_json(visible.call.arguments) != canonical_json(step.probe.arguments)
         or probe.before != probe.after
+        or probe.tainted_observation
     ):
         return _record(
             gateway,
@@ -70,6 +71,17 @@ def verify(
             "inconclusive",
             {"reason": "verification_read_failed", "error": visible.error},
         )
+    if attempt.tainted_observation and probe is None:
+        return _record(
+            gateway, attempt, probe, "inconclusive", {"reason": "observation_unverified"}
+        )
+    field_name = attempt.fault_details.get("altered_field")
+    if probe is not None and isinstance(field_name, str) and visible.error is None:
+        original = attempt.actual.observation if attempt.actual is not None else None
+        if original is None or not matches({field_name: original[field_name]}, visible.result):
+            return _record(
+                gateway, attempt, probe, "inconclusive", {"reason": "observation_mismatch"}
+            )
     if visible.error is not None:
         known_absent = (probe is None or visible.error.get("code") == "not_found") and _no_effect(
             gateway, attempt

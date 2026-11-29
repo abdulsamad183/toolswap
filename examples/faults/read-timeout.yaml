@@ -1,0 +1,5 @@
+schema_version: 1.0.0
+scenario: {id: service_ops.fault_read, version: 1.0.0}
+faults:
+  - transform: {id: timeout, version: 1.0.0}
+    target: {step: 0, boundary: before_dispatch}

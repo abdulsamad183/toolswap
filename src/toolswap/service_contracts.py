@@ -74,6 +74,44 @@ def revised_case_update(contract: ToolContract) -> ToolContract:
     )
 
 
+def with_simulated_errors(
+    contract: ToolContract, version: str, *failures: tuple[str, bool]
+) -> ToolContract:
+    modes = (
+        *contract.failure_modes,
+        *(ToolFailure(code=code, retryable=retry) for code, retry in failures),
+    )
+    return contract.model_copy(
+        update={
+            "version": version,
+            "failure_modes": modes,
+            "error_schema": _object(
+                code={"type": "string", "enum": [failure.code for failure in modes]},
+                message=IDENTIFIER,
+            ),
+        }
+    )
+
+
+def fault_note_contracts(base: ToolContract) -> tuple[ToolContract, ...]:
+    case_id = IDENTIFIER
+    notes = TEXT
+    sources = {
+        "1.1.0": _object(case_id=case_id, expected_notes=notes, notes=notes, legacy_source=TEXT),
+        "3.0.0": _object(
+            case_id=case_id, expected_notes=notes, notes=notes, expected_status=CASE_STATUS
+        ),
+        "4.0.0": base.input_schema,
+        "5.0.0": _object(case_id=case_id, expected_notes=notes, notes=_object(text=TEXT)),
+    }
+    legacy = sources["1.1.0"]
+    legacy["required"] = ["case_id", "expected_notes", "notes"]
+    return tuple(
+        base.model_copy(update={"version": version, "input_schema": schema})
+        for version, schema in sources.items()
+    )
+
+
 def service_contracts(fixtures: Path) -> tuple[ToolContract, ...]:
     try:
         legacy_case = parse_yaml_record(fixtures / "cases_get.yaml", ToolContract)
