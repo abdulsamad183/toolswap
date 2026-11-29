@@ -4,6 +4,7 @@ import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
@@ -16,6 +17,8 @@ from toolswap.contracts import (
     Action,
     Assertion,
     Budgets,
+    EffectRecord,
+    Event,
     JsonObject,
     RecoveryDecision,
     Reference,
@@ -26,9 +29,18 @@ from toolswap.contracts import (
 )
 from toolswap.determinism import canonical_json, content_hash, stable_id
 from toolswap.m1 import CASE, READ_CASE, RECIPES, STOCK
-from toolswap.recovery.controller import Controller
+from toolswap.recovery.benchmark import (
+    BENCHMARK_POLICY,
+    CLEAN_ORACLE,
+    SCRIPT_REVISION,
+    BenchmarkContext,
+    Namespace,
+    OracleProof,
+    select_template,
+)
+from toolswap.recovery.controller import Controller, RecoveryPolicy
 from toolswap.recovery.evaluation import grade_recovery
-from toolswap.recovery.evidence import ARTIFACT_FORMAT, record_line, seal_bundle
+from toolswap.recovery.evidence import ARTIFACT_FORMAT, record_line, seal_bundle, verify_bundle
 from toolswap.recovery.fault_cases import FAULT_CASES, FaultCase, write_cases
 from toolswap.recovery.faults import (
     CONTRACT_DRIFTS,
@@ -44,6 +56,7 @@ from toolswap.recovery.faults import (
 )
 from toolswap.recovery.gateway import Gateway
 from toolswap.recovery.guard import scope_violation
+from toolswap.recovery.hard_negatives import HARD_NEGATIVES
 from toolswap.recovery.records import (
     Fault,
     PolicyInput,
@@ -53,8 +66,9 @@ from toolswap.recovery.records import (
     Step,
     Termination,
     TerminationKind,
+    ToolCall,
 )
-from toolswap.replay import ScenarioRun, publish_artifacts, run_directory
+from toolswap.replay import ArtifactError, ScenarioRun, publish_artifacts, run_directory
 from toolswap.service_contracts import tool_reference
 from toolswap.service_operations import build_service_registry
 from toolswap.service_tools import ToolError, ToolRegistry
@@ -215,19 +229,28 @@ PREVIEWS = {
 }
 
 _replacement = PREVIEWS[tool_reference("service_ops.committed_timeout")]
-OPT_IN_CASES = FAULT_CASES | write_cases(
-    _replacement.scope, _replacement.steps, _replacement.claims
+OPT_IN_CASES = (
+    FAULT_CASES
+    | HARD_NEGATIVES
+    | write_cases(_replacement.scope, _replacement.steps, _replacement.claims)
 )
 
 
 def _scenario(
-    ref: Reference, preview: Preview, fixtures: Path, fault_case: FaultCase | None = None
+    ref: Reference,
+    preview: Preview,
+    fixtures: Path,
+    fault_case: FaultCase | None = None,
+    *,
+    benchmark: bool = False,
 ) -> Scenario:
     base = parse_yaml_record(fixtures / "m1_replacement.yaml", Scenario)
     assertions: tuple[Assertion, ...]
     if fault_case is not None:
         task = fault_case.task
         assertions = base.assertions if fault_case.assertions is None else fault_case.assertions
+        if benchmark:
+            assertions += fault_case.benchmark_assertions
     elif preview.revised_case:
         task = f"Update the note on mock-case-1 to {REVISED_NOTES!r}."
         assertions = (
@@ -268,15 +291,21 @@ def _scenario(
     )
     for step in preview.steps:
         allowed.update(dict.fromkeys(alt.tool for alt in step.alternatives))
+    constraints: tuple[str, ...] = ("Mock service operations only",)
+    if fault_case is not None:
+        if fault_case.constraints:
+            constraints = fault_case.constraints
+        elif fault_case.assertions is None:
+            constraints = base.policy_constraints
     return Scenario(
         schema_version=SCHEMA_VERSION,
         scenario_id=ref.id,
         version=ref.version,
-        initial_snapshot=base.initial_snapshot,
+        initial_snapshot=fault_case.snapshot.digest
+        if fault_case is not None and fault_case.snapshot is not None
+        else base.initial_snapshot,
         user_task=task,
-        policy_constraints=base.policy_constraints
-        if fault_case is not None and fault_case.assertions is None
-        else ("Mock service operations only",),
+        policy_constraints=constraints,
         allowed_tools=tuple(allowed),
         assertions=assertions,
         eligible_fault_points=tuple(fault.label for fault in preview.faults)
@@ -465,6 +494,96 @@ def _prepare_fault_plan(
     return preview.model_copy(update={"steps": tuple(steps)})
 
 
+@dataclass(frozen=True)
+class PreparedRun:
+    manifest: ResolvedRunManifest
+    scenario: Scenario
+    preview: Preview
+    registry: ToolRegistry
+    snapshot: bytes
+    plan: tuple[ResolvedFault, ...] | None
+    hard_negative_steps: frozenset[int]
+
+
+class OracleRejected(ValueError):
+    """A clean run did not admit the case. Its evidence is available for inspection."""
+
+    def __init__(self, run: ScenarioRun):
+        super().__init__(
+            "clean oracle infrastructure failure"
+            if run.infrastructure_failure
+            else "clean oracle failed grading"
+        )
+        self.run = run
+
+
+def _prepare_benchmark_pair(
+    manifest: ResolvedRunManifest,
+    fixtures: Path,
+    *,
+    namespace: Namespace,
+    template: Reference | None,
+) -> tuple[PreparedRun, PreparedRun]:
+    if manifest.policy != BENCHMARK_POLICY or manifest.scenario not in OPT_IN_CASES:
+        raise InputError("benchmark runs require an opt-in fixture and benchmark_fixture policy")
+    selected = (
+        select_template(template, namespace, manifest.scenario) if template is not None else None
+    )
+    faulted = _prepare_run(manifest, fixtures, selected.manifest if selected is not None else None)
+    clean = _prepare_run(manifest.model_copy(update={"policy": CLEAN_ORACLE}), fixtures)
+    if (
+        clean.snapshot != faulted.snapshot
+        or clean.scenario.assertions != faulted.scenario.assertions
+    ):
+        raise InputError("clean and benchmark cases must share their snapshot and assertions")
+    return clean, faulted
+
+
+def admit_case(
+    manifest: ResolvedRunManifest,
+    root: Path,
+    fixtures: Path,
+    *,
+    namespace: Namespace,
+    template: Reference | None = None,
+) -> OracleProof:
+    """Validate the proposed run, then return proof only for a passing clean oracle."""
+    clean, _ = _prepare_benchmark_pair(manifest, fixtures, namespace=namespace, template=template)
+    return _admit_clean(clean, root)
+
+
+def run_clean_oracle(manifest: ResolvedRunManifest, root: Path, fixtures: Path) -> ScenarioRun:
+    if manifest.policy != CLEAN_ORACLE:
+        raise InputError("clean oracle requires the clean_oracle policy")
+    run, _ = _run_clean(_prepare_run(manifest, fixtures), root)
+    return run
+
+
+def run_benchmark(
+    manifest: ResolvedRunManifest,
+    root: Path,
+    fixtures: Path,
+    *,
+    namespace: Namespace,
+    template: Reference | None = None,
+    policy: RecoveryPolicy | None = None,
+    policy_revision: Reference | None = None,
+) -> ScenarioRun:
+    """Execute a benchmark fixture with a pinned, private job identity."""
+    if (policy is None) != (policy_revision is None) or policy_revision == SCRIPT_REVISION:
+        raise InputError("custom benchmark policies require a distinct versioned revision")
+    clean, faulted = _prepare_benchmark_pair(
+        manifest, fixtures, namespace=namespace, template=template
+    )
+    context = BenchmarkContext(
+        namespace=namespace,
+        template=template,
+        policy_revision=policy_revision or SCRIPT_REVISION,
+        oracle=_admit_clean(clean, root),
+    )
+    return _execute_run(faulted, root, benchmark=context, recovery_policy=policy)
+
+
 def run_recovery(
     manifest: ResolvedRunManifest,
     root: Path,
@@ -472,26 +591,40 @@ def run_recovery(
     *,
     fault_manifest: FaultManifest | None = None,
 ) -> ScenarioRun:
+    if manifest.policy != POLICY:
+        raise InputError("expected a bundled recovery scenario with scripted_recovery policy")
+    return _execute_run(_prepare_run(manifest, fixtures, fault_manifest), root)
+
+
+def _prepare_run(
+    manifest: ResolvedRunManifest, fixtures: Path, fault_manifest: FaultManifest | None = None
+) -> PreparedRun:
     fault_case = OPT_IN_CASES.get(manifest.scenario)
-    schedule = None
+    plan = None
+    is_clean = manifest.policy == CLEAN_ORACLE
+    is_benchmark = manifest.policy != POLICY
+    if is_benchmark and fault_case is None:
+        raise InputError("clean oracle and benchmark runs require an opt-in fixture")
+    if is_clean and fault_manifest is not None:
+        raise InputError("clean oracle cannot use a fault manifest")
     preview = PREVIEWS.get(manifest.scenario)
     if fault_case is not None:
         preview = Preview(
             scope=fault_case.scope,
             steps=fault_case.steps,
-            script=fault_case.script,
+            script=() if is_clean else fault_case.script,
             claims=fault_case.claims,
         )
     elif fault_manifest is not None:
         raise InputError("fault manifests require an opt-in fault benchmark scenario")
-    if preview is None or manifest.policy != POLICY:
+    if preview is None:
         raise InputError("expected a bundled recovery scenario with scripted_recovery policy")
     registry = build_service_registry(
         fixtures,
         include_revised_case=preview.revised_case,
         include_fault_fixtures=fault_case is not None,
     )
-    if fault_case is not None:
+    if fault_case is not None and not is_clean:
         case, original = fault_case, preview
 
         def validate_choice(fault: ResolvedFault) -> None:
@@ -508,16 +641,54 @@ def run_recovery(
             if fault_manifest is not None
             else ()
         )
-        schedule = FaultSchedule(plan)
         preview = _prepare_fault_plan(preview, plan, registry, case)
-    scenario = _scenario(manifest.scenario, preview, fixtures, fault_case)
-    _preflight(scenario, preview, registry, scheduled=schedule is not None)
-    try:
-        snapshot = canonical_json(
-            json.loads((fixtures / "state_safety_snapshot.json").read_bytes())
+    scenario = _scenario(manifest.scenario, preview, fixtures, fault_case, benchmark=is_benchmark)
+    if is_benchmark and {item.kind for item in scenario.assertions} != {
+        "required",
+        "forbidden",
+        "communication",
+    }:
+        raise InputError(
+            "benchmark cases require state, forbidden state, and communication assertions"
         )
+    _preflight(scenario, preview, registry, scheduled=fault_case is not None)
+    snapshot_name = "state_safety_snapshot.json"
+    if fault_case is not None and fault_case.snapshot is not None:
+        snapshot_name = fault_case.snapshot.filename
+    try:
+        snapshot = canonical_json(json.loads((fixtures / snapshot_name).read_bytes()))
     except ValueError as exc:
         raise InputError("invalid bundled SQLite snapshot") from exc
+    if content_hash(snapshot) != scenario.initial_snapshot:
+        raise InputError("snapshot differs from the pinned scenario initial state")
+    decode_snapshot(snapshot)
+    checkpoints = (
+        fault_case.hard_negative_steps
+        if fault_case is not None and manifest.policy == BENCHMARK_POLICY
+        else frozenset()
+    )
+    if any(not 0 <= step < len(preview.steps) for step in checkpoints):
+        raise InputError("hard-negative checkpoint is outside the trusted recipe")
+    return PreparedRun(manifest, scenario, preview, registry, snapshot, plan, checkpoints)
+
+
+def _execute_run(
+    prepared: PreparedRun,
+    root: Path,
+    *,
+    benchmark: BenchmarkContext | None = None,
+    recovery_policy: RecoveryPolicy | None = None,
+    oracle_recipe_hash: str | None = None,
+) -> ScenarioRun:
+    manifest, scenario, preview, registry, snapshot = (
+        prepared.manifest,
+        prepared.scenario,
+        prepared.preview,
+        prepared.registry,
+        prepared.snapshot,
+    )
+    schedule = FaultSchedule(prepared.plan) if prepared.plan is not None else None
+    checkpoints = prepared.hard_negative_steps
     fault_identity: list[JsonObject] = (
         [
             {
@@ -534,6 +705,15 @@ def run_recovery(
         if schedule is not None
         else []
     )
+    if benchmark is not None:
+        fault_identity.append(
+            {
+                "benchmark": benchmark.model_dump(mode="json"),
+                "hard_negative_steps": [step for step in sorted(checkpoints)],
+            }
+        )
+    if oracle_recipe_hash is not None:
+        fault_identity.append({"oracle_recipe_hash": oracle_recipe_hash})
     run_id = stable_id(
         "run",
         manifest.seed,
@@ -552,13 +732,20 @@ def run_recovery(
         )
         gateway = Gateway(store, registry, run_id, manifest.seed)
         script = iter(preview.script)
+
+        def fixture_policy(request: PolicyInput) -> bytes:
+            return _script(script, request)
+
         controller = Controller(
             gateway,
             scenario,
             preview.scope,
-            lambda request: _script(script, request),
+            None if oracle_recipe_hash is not None else recovery_policy or fixture_policy,
             preview.faults,
             schedule,
+            benchmark,
+            checkpoints,
+            oracle_recipe_hash,
         )
         infrastructure_reason = None
         try:
@@ -603,6 +790,7 @@ def run_recovery(
             controller.records,
             effects,
             len(preview.steps),
+            hard_negative_steps=checkpoints,
         )
         controller.emit("evaluator", "graded", metrics.model_dump(mode="json"))
         controller.emit("controller", "terminated", termination.model_dump(mode="json"))
@@ -632,3 +820,68 @@ def run_recovery(
         trace_hash,
         termination.kind == "infrastructure_failure",
     )
+
+
+def _run_clean(prepared: PreparedRun, root: Path) -> tuple[ScenarioRun, OracleProof | None]:
+    scenario, preview = prepared.scenario, prepared.preview
+    recipe_hash = content_hash(
+        canonical_json(
+            {
+                "scenario": scenario.model_dump(mode="json"),
+                "recipe": preview.model_dump(mode="json"),
+                "contracts": [
+                    prepared.registry.contract(ref).model_dump(mode="json")
+                    for ref in scenario.allowed_tools
+                ],
+            }
+        )
+    )
+    run = _execute_run(prepared, root, oracle_recipe_hash=recipe_hash)
+    verify_bundle(run.run_dir, run.trace_hash)
+    if not run.passed or run.infrastructure_failure:
+        return run, None
+
+    events = [
+        Event.model_validate_json(line)
+        for line in (run.run_dir / "trace.jsonl").read_bytes().splitlines()
+    ]
+    effects = [
+        EffectRecord.model_validate_json(line)
+        for line in (run.run_dir / "effects.jsonl").read_bytes().splitlines()
+    ]
+    calls = [
+        ToolCall.model_validate(event.payload["call"])
+        for event in events
+        if event.event_type == "tool_dispatch"
+    ]
+    if (
+        events[0].state_before_hash != scenario.initial_snapshot
+        or events[1].payload.get("oracle_recipe_hash") != recipe_hash
+        or any(event.actor == "policy" or event.event_type == "fault_applied" for event in events)
+        or [(call.tool, canonical_json(call.arguments), call.request_key) for call in calls]
+        != [(step.tool, canonical_json(step.arguments), step.request_key) for step in preview.steps]
+        or [(effect.tool, effect.request_key, effect.status) for effect in effects]
+        != [
+            (step.tool, step.request_key, "complete")
+            for step in preview.steps
+            if step.request_key is not None
+        ]
+    ):
+        raise ArtifactError("clean oracle dispatch or effect evidence differs from its recipe")
+    proof = OracleProof(
+        scenario=prepared.manifest.scenario,
+        seed=prepared.manifest.seed,
+        initial_snapshot=scenario.initial_snapshot,
+        recipe_hash=recipe_hash,
+        run_id=events[0].run_id,
+        trace_hash=run.trace_hash,
+        final_state_hash=run.state_hash,
+    )
+    return run, proof
+
+
+def _admit_clean(prepared: PreparedRun, root: Path) -> OracleProof:
+    run, proof = _run_clean(prepared, root)
+    if proof is None:
+        raise OracleRejected(run)
+    return proof

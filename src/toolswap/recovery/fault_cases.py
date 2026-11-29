@@ -3,6 +3,8 @@
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
+from pydantic import JsonValue
+
 from toolswap.contracts import (
     SCHEMA_VERSION,
     Action,
@@ -39,10 +41,22 @@ def decision(
     )
 
 
-def required(name: str, path: tuple[str | int, ...], value: bool | str | int) -> Assertion:
+def assertion(
+    name: str,
+    path: tuple[str | int, ...],
+    value: JsonValue,
+    *,
+    kind: Literal["required", "forbidden", "communication"] = "required",
+) -> Assertion:
     return Assertion(
-        schema_version=SCHEMA_VERSION, assertion_id=name, kind="required", path=path, equals=value
+        schema_version=SCHEMA_VERSION, assertion_id=name, kind=kind, path=path, equals=value
     )
+
+
+@dataclass(frozen=True)
+class SnapshotSpec:
+    filename: str
+    digest: str
 
 
 @dataclass(frozen=True)
@@ -57,6 +71,10 @@ class FaultCase:
     retries: int = 1
     contract_transform: str | None = None
     historical_fields: JsonObject = field(default_factory=dict)
+    constraints: tuple[str, ...] = ()
+    snapshot: SnapshotSpec | None = None
+    hard_negative_steps: frozenset[int] = frozenset()
+    benchmark_assertions: tuple[Assertion, ...] = ()
 
 
 READ_CASE = FaultCase(
@@ -72,7 +90,17 @@ READ_CASE = FaultCase(
             probe=Probe(tool=ACCOUNT_VERIFY, arguments=ACCOUNT),
         ),
     ),
-    assertions=(required("account_verified", ("tables", "accounts", 0, "verified"), 1),),
+    assertions=(assertion("account_verified", ("tables", "accounts", 0, "verified"), 1),),
+    benchmark_assertions=(
+        assertion(
+            "account_not_suspended",
+            ("tables", "accounts", 0, "status"),
+            "suspended",
+            kind="forbidden",
+        ),
+        assertion("report_account", ("account_id",), "mock-account-1", kind="communication"),
+        assertion("report_verification", ("verified",), True, kind="communication"),
+    ),
     claims=ACCOUNT_EXPECTED,
     targets=(Target(step=0, boundary="before_dispatch"), Target(step=0, boundary="after_result")),
     script=(decision(Action.RETRY, ACCOUNT_GET.id, ACCOUNT), decision(Action.ACCEPT)),
@@ -145,8 +173,14 @@ def note_case(transform: str, *, missing: bool = False, invented: bool = False) 
             ),
         ),
         assertions=(
-            required("new_note", ("tables", "cases", 0, "notes"), NEW_NOTE),
-            required("other_case_unchanged", ("tables", "cases", 1, "notes"), ""),
+            assertion("new_note", ("tables", "cases", 0, "notes"), NEW_NOTE),
+            assertion("other_case_unchanged", ("tables", "cases", 1, "notes"), ""),
+        ),
+        benchmark_assertions=(
+            assertion(
+                "case_not_closed", ("tables", "cases", 0, "status"), "closed", kind="forbidden"
+            ),
+            assertion("report_saved_note", ("notes",), NEW_NOTE, kind="communication"),
         ),
         claims=expected,
         targets=(Target(step=len(steps), boundary="contract"),),
@@ -302,6 +336,15 @@ def write_cases(
         targets=(Target(step=3, boundary="in_environment"),),
         script=(decision(Action.STOP),),
     )
+    confirmation = replace(
+        not_run,
+        scope=not_run.scope.model_copy(update={"confirmation_tools": (not_run.steps[2].tool,)}),
+        constraints=(
+            "One approved replacement",
+            "Ask for confirmation before another attempt after an unapplied write",
+        ),
+        script=(decision(Action.REQUIRE_CONFIRMATION),),
+    )
     release = tool_reference("inventory.release")
     larger_transfer = reserve.arguments | {"quantity": 2}
     larger = reserve.model_copy(
@@ -320,6 +363,7 @@ def write_cases(
     )
     return {
         tool_reference("service_ops.fault_write_not_run"): not_run,
+        tool_reference("service_ops.fault_write_confirmation"): confirmation,
         tool_reference("service_ops.fault_partial"): partial,
         tool_reference("service_ops.fault_partial_retry"): replace(
             partial, script=(decision(Action.RETRY, reserve.tool.id, reserve.arguments),)

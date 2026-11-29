@@ -36,3 +36,21 @@ A manifest pins the scenario and transform versions. The scenario fixture declar
 The trace records the resolved plan at `run_started`, plus `fault_applied` or `fault_not_reached` for every scheduled fault. Applied records link the original and visible outcomes to the call, state snapshots, and any effect. The `policy_input` event contains the projected request. Use it to inspect what the policy received. A full trace also contains private fault and evaluator evidence.
 
 Run `uv run --locked pytest -q tests/test_faults.py` for the complete fixture matrix and `bash scripts/check.sh` for the repository quality gate.
+
+## Benchmark admission and coverage
+
+Run the replacement scenario's clean oracle from the repository root.
+
+```sh
+uv run --locked toolswap scenario run --manifest examples/benchmark/clean-oracle.yaml
+```
+
+Expect `Outcome: PASS`. The sealed trace records the original contract versions, verified steps, and the clean recipe hash. Its effect ledger should contain one complete order, one reservation, and one notification. The same `trace verify` command above checks the clean bundle. A failed clean assertion exits `1` and preserves the evidence. Invalid input exits `2`, and infrastructure or integrity failures exit `3`.
+
+The benchmark API in `toolswap.recovery.scenarios` exposes `admit_case` for clean-run proof and `run_benchmark` for gated execution. Both accept a `benchmark_fixture` run manifest and a namespace with an optional versioned fault template. A custom policy callback needs a distinct versioned `policy_revision`. The benchmark stores the clean proof under `run_started.benchmark.oracle`. The proof's run ID resolves to the clean bundle in the same artifact directory. Policy input carries only the projected public evidence, with local call IDs such as `call_0`.
+
+```sh
+uv run --locked pytest -q tests/test_benchmark.py tests/test_clean_oracle.py
+```
+
+The tests replay the required fixtures in two workspaces and check all eight actions. They also verify that the reference policy accepts the four valid-but-unusual observations and that a failed clean oracle never starts the faulted run.

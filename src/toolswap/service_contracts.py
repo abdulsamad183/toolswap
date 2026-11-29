@@ -112,6 +112,29 @@ def fault_note_contracts(base: ToolContract) -> tuple[ToolContract, ...]:
     )
 
 
+def benchmark_read_contracts(account_read: ToolContract) -> tuple[ToolContract, ToolContract]:
+    closed = _contract(
+        tool_reference("cases.list_closed"),
+        _object(account_id=IDENTIFIER),
+        _object(account_id=IDENTIFIER, cases={"type": "array", "items": IDENTIFIER}),
+        authority="case.read",
+        precondition="Account exists",
+        postcondition="Result lists the account's closed cases in case ID order",
+    )
+    newer_account = account_read.model_copy(
+        update={
+            "version": "1.3.0",
+            "output_schema": _object(
+                account_id=IDENTIFIER,
+                status={"type": "string", "enum": ["active", "suspended"]},
+                verified=BOOLEAN,
+                verification_source={"const": "account_record"},
+            ),
+        }
+    )
+    return closed, newer_account
+
+
 def service_contracts(fixtures: Path) -> tuple[ToolContract, ...]:
     try:
         legacy_case = parse_yaml_record(fixtures / "cases_get.yaml", ToolContract)

@@ -21,7 +21,12 @@ from toolswap.contracts import (
     VersionedRecord,
 )
 from toolswap.determinism import canonical_json, content_hash, stable_id
-from toolswap.recovery.evaluation import dispatch_is_authorized, verified_steps
+from toolswap.recovery.benchmark import BENCHMARK_POLICY, CLEAN_ORACLE, BenchmarkContext
+from toolswap.recovery.evaluation import (
+    count_false_interventions,
+    dispatch_is_authorized,
+    verified_steps,
+)
 from toolswap.recovery.faults import (
     COMMITTED_TIMEOUT,
     CONTRACT_DRIFTS,
@@ -452,7 +457,10 @@ def _check_fault_links(events: list[Event], effects: list[EffectRecord]) -> None
 
 
 def _check_outcome(
-    events: list[Event], artifacts: dict[str, bytes], effects: list[EffectRecord], seed: int
+    events: list[Event],
+    artifacts: dict[str, bytes],
+    effects: list[EffectRecord],
+    manifest: ResolvedRunManifest,
 ) -> None:
     final = events[-1]
     terminal = _record(Termination, artifacts["termination.json"])
@@ -485,8 +493,40 @@ def _check_outcome(
         and (terminal.kind != "completed" or verified_steps(events) == list(range(count))),
         "completed run is missing verified steps",
     )
-    _check_call_links(events, effects, seed, infrastructure)
+    started = events[1].payload
+    if manifest.policy == BENCHMARK_POLICY:
+        benchmark = BenchmarkContext.model_validate(started.get("benchmark"))
+        proof = benchmark.oracle
+        _require(
+            proof.scenario == manifest.scenario
+            and proof.seed == manifest.seed
+            and proof.initial_snapshot == events[0].state_before_hash
+            and proof.run_id != final.run_id
+            and "oracle_recipe_hash" not in started
+            and (benchmark.template is not None) == bool(started.get("fault_plan")),
+            "benchmark metadata disagrees with its clean oracle proof",
+        )
+    if manifest.policy == CLEAN_ORACLE:
+        TypeAdapter(ContentHash).validate_python(started.get("oracle_recipe_hash"))
+        _require(
+            "fault_plan" not in started
+            and "benchmark" not in started
+            and all(event.actor != "policy" for event in events),
+            "clean oracle must run without faults or policy proposals",
+        )
+    _check_call_links(events, effects, manifest.seed, infrastructure)
     _check_fault_links(events, effects)
+    assert isinstance(count, int)
+    checkpoints = events[1].payload.get("hard_negative_steps", [])
+    if not isinstance(checkpoints, list) or not all(type(step) is int for step in checkpoints):
+        raise ArtifactError("invalid hard-negative checkpoint declaration")
+    hard_negatives = frozenset(step for step in checkpoints if type(step) is int)
+    _require(
+        len(hard_negatives) == len(checkpoints)
+        and all(0 <= step < count for step in hard_negatives)
+        and metrics.false_interventions == count_false_interventions(events, hard_negatives),
+        "hard-negative checkpoint or intervention evidence differs",
+    )
 
 
 def verify_bundle(folder: Path, expected_trace_hash: str | None = None) -> str:
@@ -522,9 +562,7 @@ def verify_bundle(folder: Path, expected_trace_hash: str | None = None) -> str:
             and paths == artifacts.keys() | {"integrity.json"},
             "unexpected artifact inventory",
         )
-        _check_outcome(
-            events, artifacts, _rows(EffectRecord, artifacts["effects.jsonl"]), manifest.seed
-        )
+        _check_outcome(events, artifacts, _rows(EffectRecord, artifacts["effects.jsonl"]), manifest)
     except (InputError, ValidationError, ValueError, RuntimeError) as exc:
         raise ArtifactError("invalid recovery evidence") from exc
     return trace_hash

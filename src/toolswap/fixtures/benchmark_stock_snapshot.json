@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.0.0",
+  "tables": {
+    "accounts": [],
+    "cases": [],
+    "inventory": [
+      {"sku": "mock-part-1", "location": "north", "available_count": 150, "reserved_count": 0}
+    ],
+    "work_orders": [],
+    "notifications": []
+  }
+}

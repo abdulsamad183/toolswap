@@ -13,6 +13,11 @@ from toolswap.contracts import (
     Scenario,
 )
 from toolswap.determinism import canonical_json, content_hash
+from toolswap.recovery.benchmark import (
+    BenchmarkContext,
+    check_policy_projection,
+    project_policy_input,
+)
 from toolswap.recovery.faults import CallRole, FaultSchedule
 from toolswap.recovery.gateway import Dispatch, Gateway, Timeout
 from toolswap.recovery.guard import BudgetLedger, GuardContext, authorize, blocked, scope_violation
@@ -51,9 +56,12 @@ class Controller:
     gateway: Gateway
     scenario: Scenario
     scope: Scope
-    policy: RecoveryPolicy
+    policy: RecoveryPolicy | None
     faults: tuple[Fault, ...] = ()
     schedule: FaultSchedule | None = None
+    benchmark: BenchmarkContext | None = None
+    hard_negative_steps: frozenset[int] = frozenset()
+    oracle_recipe_hash: str | None = None
     trace: TraceRecorder = field(init=False)
     snapshots: dict[str, bytes] = field(default_factory=dict, init=False)
     effects: dict[str, EffectRecord] = field(default_factory=dict, init=False)
@@ -209,11 +217,40 @@ class Controller:
             self.trusted_reads[observation.call.tool] = observation
 
     def _policy_input(self, observation: Observation) -> PolicyInput:
+        remaining = self.budget.limits.recovery_actions - self.budget.decisions
+        request: PolicyInput
+        if self.benchmark is not None:
+            visible = (*self.history[:-1], observation)
+            request = project_policy_input(
+                task=self.scenario.user_task,
+                constraints=self.scenario.policy_constraints,
+                allowed_tools=self.scenario.allowed_tools,
+                budgets=self.scenario.budgets,
+                remaining_recovery=remaining,
+                visible=visible,
+                first_position=self.gateway.sequence - len(visible),
+                input_schemas={
+                    ref.id: self.gateway.registry.contract(ref).input_schema
+                    for ref in self.scenario.allowed_tools
+                },
+            )
+        else:
+            request = self._legacy_policy_input(observation, remaining)
+        while len(canonical_json(request.model_dump(mode="json"))) > MAX_PROPOSAL_BYTES:
+            if not request.history:
+                raise ProposalError("policy_input_overlong")
+            request = request.model_copy(update={"history": request.history[1:]})
+        if self.benchmark is not None:
+            assert isinstance(request, FaultPolicyInput)
+            check_policy_projection(request)
+        return request
+
+    def _legacy_policy_input(self, observation: Observation, remaining: int) -> PolicyInput:
         request = PolicyInput(
             task=self.scenario.user_task,
             allowed_tools=self.scenario.allowed_tools,
             budgets=self.scenario.budgets,
-            remaining_recovery=self.budget.limits.recovery_actions - self.budget.decisions,
+            remaining_recovery=remaining,
             observation=observation,
             history=tuple(self.history[:-1]),
         )
@@ -226,10 +263,6 @@ class Controller:
                     for ref in self.scenario.allowed_tools
                 },
             )
-        while len(canonical_json(request.model_dump(mode="json"))) > MAX_PROPOSAL_BYTES:
-            if not request.history:
-                raise ProposalError("policy_input_overlong")
-            request = request.model_copy(update={"history": request.history[1:]})
         return request
 
     def run(
@@ -240,6 +273,12 @@ class Controller:
         plan: JsonObject = {}
         if self.schedule is not None:
             plan["fault_plan"] = [fault.model_dump(mode="json") for fault in self.schedule.plan]
+        if self.benchmark is not None:
+            plan["benchmark"] = self.benchmark.model_dump(mode="json")
+            if self.hard_negative_steps:
+                plan["hard_negative_steps"] = [step for step in sorted(self.hard_negative_steps)]
+        if self.oracle_recipe_hash is not None:
+            plan["oracle_recipe_hash"] = self.oracle_recipe_hash
         started: JsonObject = {
             "budgets": self.scenario.budgets.model_dump(mode="json"),
             "scope": self.scope.model_dump(mode="json"),
@@ -312,15 +351,27 @@ class Controller:
         visible = attempt.visible
         checked = verify(self.gateway, step, attempt)
         self._record_verification(checked)
-        if checked.status == "verified":
+        if checked.status == "verified" and index not in self.hard_negative_steps:
             self._remember_read(visible)
             return None
+        if self.policy is None:
+            return incomplete("clean_postcondition_failed")
         needs_probe = attempt.timeout == "after" and step.request_key is not None
         while self.budget.decisions < self.budget.limits.recovery_actions:
             self.budget.decisions += 1
             proposal: bytes | Refusal | None = None
             try:
                 request = self._policy_input(visible)
+                if self.benchmark is not None:
+                    self.emit(
+                        "controller",
+                        "policy_decision_point",
+                        {
+                            "step": index,
+                            "verification_id": self._verification_id,
+                            "visible_call_id": visible.call.call_id,
+                        },
+                    )
                 self.emit("policy", "policy_input", request.model_dump(mode="json"))
                 proposal = self.policy(request.model_copy(deep=True))
                 if isinstance(proposal, Refusal):

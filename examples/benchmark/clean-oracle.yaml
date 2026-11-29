@@ -1,0 +1,4 @@
+schema_version: 1.0.0
+scenario: {id: service_ops.fault_write_response, version: 1.0.0}
+policy: clean_oracle
+seed: 0

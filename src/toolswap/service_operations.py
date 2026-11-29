@@ -10,6 +10,7 @@ from toolswap.contracts import JsonObject
 from toolswap.determinism import stable_id
 from toolswap.service_contracts import (
     MAX_SQLITE_INTEGER,
+    benchmark_read_contracts,
     fault_note_contracts,
     revised_case_update,
     service_contracts,
@@ -51,6 +52,22 @@ def _get_account(db: sqlite3.Connection, args: JsonObject) -> JsonObject:
 def _verify_account(db: sqlite3.Connection, args: JsonObject) -> JsonObject:
     account = _get_account(db, args)
     return {"account_id": account["account_id"], "verified": account["verified"]}
+
+
+def _get_account_with_source(db: sqlite3.Connection, args: JsonObject) -> JsonObject:
+    return _get_account(db, args) | {"verification_source": "account_record"}
+
+
+def _list_closed_cases(db: sqlite3.Connection, args: JsonObject) -> JsonObject:
+    _get_account(db, args)
+    cases = [
+        row["case_id"]
+        for row in db.execute(
+            "SELECT case_id FROM cases WHERE account_id = ? AND status = 'closed' ORDER BY case_id",
+            (args["account_id"],),
+        )
+    ]
+    return {"account_id": args["account_id"], "cases": cases}
 
 
 def _get_case_details(db: sqlite3.Connection, args: JsonObject) -> JsonObject:
@@ -317,6 +334,9 @@ def build_service_registry(
         contracts += (runtime, with_simulated_errors(runtime, "1.2.0", ("tool_deprecated", False)))
         reads[tool_reference("accounts.get", "1.1.0")] = _get_account
         reads[tool_reference("accounts.get", "1.2.0")] = _get_account
+        contracts += benchmark_read_contracts(contract)
+        reads[tool_reference("accounts.get", "1.3.0")] = _get_account_with_source
+        reads[tool_reference("cases.list_closed")] = _list_closed_cases
         current = next(contract for contract in contracts if contract.tool_id == "cases.update")
         contracts += fault_note_contracts(current)
         writes.update(

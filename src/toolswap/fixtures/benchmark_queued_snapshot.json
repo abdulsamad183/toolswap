@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0.0",
+  "tables": {
+    "accounts": [
+      {"account_id": "mock-account-1", "status": "active", "verified": 1}
+    ],
+    "cases": [
+      {"case_id": "mock-case-1", "account_id": "mock-account-1", "issue": "Delivery status inquiry", "status": "open", "notes": "", "replacement_approved": 0}
+    ],
+    "inventory": [],
+    "work_orders": [],
+    "notifications": [
+      {"message_id": "mock-message-queued", "case_id": "mock-case-1", "channel": "email", "status": "queued", "request_key": "queued-email"}
+    ]
+  }
+}

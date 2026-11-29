@@ -21,9 +21,10 @@ from toolswap.contracts import (
 from toolswap.determinism import canonical_json, content_hash, stable_id
 from toolswap.grading import evaluate_assertion
 from toolswap.m1 import run_clean_scenario
+from toolswap.recovery.benchmark import CLEAN_ORACLE
 from toolswap.recovery.faults import FaultManifest
 from toolswap.recovery.scenarios import POLICY as RECOVERY_POLICY
-from toolswap.recovery.scenarios import run_recovery
+from toolswap.recovery.scenarios import run_clean_oracle, run_recovery
 from toolswap.replay import (
     ArtifactError,
     ScenarioRun,
@@ -74,6 +75,10 @@ def _stub_proposal(observation: JsonObject) -> bytes:
 
 def run_scenario(path: Path, root: Path, *, fault_path: Path | None = None) -> ScenarioRun:
     manifest = resolve_config(path, root)
+    if manifest.policy == CLEAN_ORACLE:
+        if fault_path is not None:
+            raise InputError("clean oracle cannot use a fault manifest")
+        return run_clean_oracle(manifest, root, FIXTURES)
     if fault_path is not None:
         fault_manifest = parse_yaml_record(fault_path, FaultManifest)
         return run_recovery(manifest, root, FIXTURES, fault_manifest=fault_manifest)
