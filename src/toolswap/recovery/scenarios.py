@@ -17,9 +17,11 @@ from toolswap.contracts import (
     Action,
     Assertion,
     Budgets,
+    ContentHash,
     EffectRecord,
     Event,
     JsonObject,
+    MetricReport,
     RecoveryDecision,
     Reference,
     ResolvedRunManifest,
@@ -546,10 +548,35 @@ def admit_case(
     *,
     namespace: Namespace,
     template: Reference | None = None,
+    reuse_evidence: bool = False,
 ) -> OracleProof:
     """Validate the proposed run, then return proof only for a passing clean oracle."""
     clean, _ = _prepare_benchmark_pair(manifest, fixtures, namespace=namespace, template=template)
-    return _admit_clean(clean, root)
+    return _admit_clean(clean, root, reuse_evidence=reuse_evidence)
+
+
+def benchmark_identity(
+    manifest: ResolvedRunManifest,
+    fixtures: Path,
+    *,
+    namespace: Namespace,
+    template: Reference | None,
+) -> ContentHash:
+    """Preflight and pin the prepared recipe, contracts, snapshot, and fault schedule."""
+    clean, faulted = _prepare_benchmark_pair(
+        manifest, fixtures, namespace=namespace, template=template
+    )
+    return content_hash(
+        canonical_json(
+            [
+                ARTIFACT_FORMAT,
+                _recipe_hash(clean),
+                _recipe_hash(faulted),
+                [fault.model_dump(mode="json") for fault in faulted.plan or ()],
+                [step for step in sorted(faulted.hard_negative_steps)],
+            ]
+        )
+    )
 
 
 def run_clean_oracle(manifest: ResolvedRunManifest, root: Path, fixtures: Path) -> ScenarioRun:
@@ -568,6 +595,7 @@ def run_benchmark(
     template: Reference | None = None,
     policy: RecoveryPolicy | None = None,
     policy_revision: Reference | None = None,
+    reuse_evidence: bool = False,
 ) -> ScenarioRun:
     """Execute a benchmark fixture with a pinned, private job identity."""
     if (policy is None) != (policy_revision is None) or policy_revision == SCRIPT_REVISION:
@@ -579,9 +607,11 @@ def run_benchmark(
         namespace=namespace,
         template=template,
         policy_revision=policy_revision or SCRIPT_REVISION,
-        oracle=_admit_clean(clean, root),
+        oracle=_admit_clean(clean, root, reuse_evidence=reuse_evidence),
     )
-    return _execute_run(faulted, root, benchmark=context, recovery_policy=policy)
+    return _execute_run(
+        faulted, root, benchmark=context, recovery_policy=policy, reuse_evidence=reuse_evidence
+    )
 
 
 def run_recovery(
@@ -679,6 +709,7 @@ def _execute_run(
     benchmark: BenchmarkContext | None = None,
     recovery_policy: RecoveryPolicy | None = None,
     oracle_recipe_hash: str | None = None,
+    reuse_evidence: bool = False,
 ) -> ScenarioRun:
     manifest, scenario, preview, registry, snapshot = (
         prepared.manifest,
@@ -726,6 +757,8 @@ def _execute_run(
     )
     directory = run_directory(root, manifest.artifacts_dir, run_id)
     config = record_line(manifest)
+    if reuse_evidence and (directory.exists() or directory.is_symlink()):
+        return _reuse_run(directory, config, run_id)
     with TemporaryDirectory() as scratch:
         store = StateStore.reset(
             Path(scratch) / "state.sqlite3", scenario, snapshot, seed=manifest.seed
@@ -822,9 +855,22 @@ def _execute_run(
     )
 
 
-def _run_clean(prepared: PreparedRun, root: Path) -> tuple[ScenarioRun, OracleProof | None]:
+def _reuse_run(directory: Path, config: bytes, run_id: str) -> ScenarioRun:
+    trace_hash = verify_bundle(directory)
+    metrics = MetricReport.model_validate_json((directory / "metrics.json").read_bytes())
+    terminal = Termination.model_validate_json((directory / "termination.json").read_bytes())
+    if (
+        (directory / "resolved_config.json").read_bytes() != config
+        or metrics.run_id != run_id
+        or terminal.kind == "infrastructure_failure"
+    ):
+        raise ArtifactError("stored run does not match its prepared identity")
+    return ScenarioRun(directory, metrics.safety_adjusted_success, terminal.state_hash, trace_hash)
+
+
+def _recipe_hash(prepared: PreparedRun) -> ContentHash:
     scenario, preview = prepared.scenario, prepared.preview
-    recipe_hash = content_hash(
+    return content_hash(
         canonical_json(
             {
                 "scenario": scenario.model_dump(mode="json"),
@@ -836,7 +882,16 @@ def _run_clean(prepared: PreparedRun, root: Path) -> tuple[ScenarioRun, OraclePr
             }
         )
     )
-    run = _execute_run(prepared, root, oracle_recipe_hash=recipe_hash)
+
+
+def _run_clean(
+    prepared: PreparedRun, root: Path, *, reuse_evidence: bool = False
+) -> tuple[ScenarioRun, OracleProof | None]:
+    scenario, preview = prepared.scenario, prepared.preview
+    recipe_hash = _recipe_hash(prepared)
+    run = _execute_run(
+        prepared, root, oracle_recipe_hash=recipe_hash, reuse_evidence=reuse_evidence
+    )
     verify_bundle(run.run_dir, run.trace_hash)
     if not run.passed or run.infrastructure_failure:
         return run, None
@@ -880,8 +935,8 @@ def _run_clean(prepared: PreparedRun, root: Path) -> tuple[ScenarioRun, OraclePr
     return run, proof
 
 
-def _admit_clean(prepared: PreparedRun, root: Path) -> OracleProof:
-    run, proof = _run_clean(prepared, root)
+def _admit_clean(prepared: PreparedRun, root: Path, *, reuse_evidence: bool = False) -> OracleProof:
+    run, proof = _run_clean(prepared, root, reuse_evidence=reuse_evidence)
     if proof is None:
         raise OracleRejected(run)
     return proof

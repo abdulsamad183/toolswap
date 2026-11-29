@@ -1,0 +1,7 @@
+schema_version: 1.0.0
+catalog:
+  id: required_recovery
+  version: 1.0.0
+namespace: train
+seeds: [0]
+shard_count: 1

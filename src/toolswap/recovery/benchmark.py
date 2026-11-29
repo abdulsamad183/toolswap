@@ -174,6 +174,12 @@ TEMPLATES = index_templates(
             fault_spec("timeout", "after_result"),
             namespace="heldout",
         ),
+        template(
+            "read_unavailable",
+            "fault_read",
+            fault_spec("unavailable", "before_dispatch"),
+            namespace="heldout",
+        ),
     )
 )
 

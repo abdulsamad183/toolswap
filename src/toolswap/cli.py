@@ -11,9 +11,10 @@ from pydantic import ValidationError
 from toolswap.config import InputError, parse_yaml_record, resolve_config, validation_summary
 from toolswap.contracts import ToolContract
 from toolswap.determinism import canonical_json
+from toolswap.recovery.dataset import generate_dataset
 from toolswap.recovery.evidence import verify_bundle
 from toolswap.replay import ArtifactError
-from toolswap.scenario import run_scenario
+from toolswap.scenario import FIXTURES, run_scenario
 
 app = typer.Typer(
     help="Local reliability benchmark for stateful tool failures.", add_completion=False
@@ -22,10 +23,12 @@ config_app = typer.Typer(help="Resolve run configuration.")
 contract_app = typer.Typer(help="Validate versioned tool contracts.")
 scenario_app = typer.Typer(help="Run a local mock scenario.")
 trace_app = typer.Typer(help="Inspect local recovery evidence.")
+dataset_app = typer.Typer(help="Generate verified synthetic recovery records.")
 app.add_typer(config_app, name="config")
 app.add_typer(contract_app, name="contract")
 app.add_typer(scenario_app, name="scenario")
 app.add_typer(trace_app, name="trace")
+app.add_typer(dataset_app, name="dataset")
 
 
 def _failure(error: InputError | ValidationError | OSError) -> typer.Exit:
@@ -104,6 +107,33 @@ def trace_verify(
         typer.echo(f"Artifact integrity error: {reason}", err=True)
         raise typer.Exit(3) from None
     typer.echo(f"Integrity: PASS\nTrace hash: {digest}")
+
+
+@dataset_app.command("generate")
+def dataset_generate(
+    manifest: Annotated[Path, typer.Option("--manifest")],
+    shard: Annotated[int | None, typer.Option("--shard")] = None,
+) -> None:
+    """Generate or resume a local dataset job."""
+    root = Path.cwd().resolve()
+    try:
+        result = generate_dataset(manifest, root, FIXTURES, shard=shard)
+    except ArtifactError as exc:
+        typer.echo(f"Dataset evidence error: {exc}", err=True)
+        raise typer.Exit(3) from None
+    except sqlite3.Error as exc:
+        typer.echo(f"SQLite infrastructure failure ({type(exc).__name__}).", err=True)
+        raise typer.Exit(3) from None
+    except (InputError, ValidationError, OSError) as exc:
+        raise _failure(exc) from None
+    typer.echo(f"Artifacts: {result.job_dir.relative_to(root)}")
+    if result.manifest is None:
+        typer.echo("Shard complete. Waiting for remaining shards.")
+        return
+    typer.echo(f"Manifest: {result.manifest.relative_to(root)}")
+    typer.echo(f"Records: {result.record_count}")
+    if not result.record_count:
+        raise typer.Exit(1)
 
 
 def main() -> None:

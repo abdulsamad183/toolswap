@@ -54,3 +54,17 @@ uv run --locked pytest -q tests/test_benchmark.py tests/test_clean_oracle.py
 ```
 
 The tests replay the required fixtures in two workspaces and check all eight actions. They also verify that the reference policy accepts the four valid-but-unusual observations and that a failed clean oracle never starts the faulted run.
+
+## Generate verified SFT records
+
+```sh
+uv run --locked toolswap dataset generate --manifest examples/benchmark/dataset.yaml
+```
+
+This job exercises the eight required fault fixtures and four hard negatives at seed 0. For each decision, it runs the clean oracle, verifies a reference trace, and replays candidate decisions through the controller from a fresh database. It keeps a label when the action and its outcome match the authored expectations. An intentional handoff or stop remains an incomplete task.
+
+Open `final/train.jsonl` under the printed artifact directory. Each row contains a version, a content-derived record ID, the exact public policy input, and one executable target. For the transient read timeout, the private label contains both verified options and the exported row uses the reference retry. The run bundles, candidate outcomes, and record lineage are under `private/`.
+
+Run the same command again to resume. A manifest can set `shard_count` and pass a zero-based `--shard` to process one partition. The last completed shard publishes the final manifest and checksums. The manifest can also select `case_ids` and `seeds`, or use `namespace: heldout` to generate the held-out catalog in a separate job. Cross-split leakage auditing is a later release gate.
+
+An optional workspace-relative `proposals_file` supplies versioned, precomputed candidates. Each entry under `checkpoints` provides `case_id`, `seed`, zero-based `ordinal`, `request_hash`, and a list of JSON proposal strings in `proposals`. The request hash is recorded in the corresponding private label. The generator evaluates at most eight distinct candidates at each checkpoint.
