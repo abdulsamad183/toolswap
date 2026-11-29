@@ -68,3 +68,18 @@ Open `final/train.jsonl` under the printed artifact directory. Each row contains
 Run the same command again to resume. A manifest can set `shard_count` and pass a zero-based `--shard` to process one partition. The last completed shard publishes the final manifest and checksums. The manifest can also select `case_ids` and `seeds`, or use `namespace: heldout` to generate the held-out catalog in a separate job. Cross-split leakage auditing is a later release gate.
 
 An optional workspace-relative `proposals_file` supplies versioned, precomputed candidates. Each entry under `checkpoints` provides `case_id`, `seed`, zero-based `ordinal`, `request_hash`, and a list of JSON proposal strings in `proposals`. The request hash is recorded in the corresponding private label. The generator evaluates at most eight distinct candidates at each checkpoint.
+
+## Generate and verify the 360-record smoke dataset
+
+Use the local Qwen3-4B tokenizer from the [model feasibility setup](feasibility.md). The smoke gate checks the pinned tokenizer files, chat template, and runtime versions. It loads the tokenizer offline without loading model weights.
+
+```sh
+uv run --locked --extra mlx toolswap dataset generate --manifest examples/benchmark/smoke-v1.yaml
+uv run --locked --extra mlx toolswap dataset verify-smoke --run-dir "$RUN_DIR"
+```
+
+Set `RUN_DIR` to the path on the generator's `Artifacts` line. Both commands accept `--tokenizer-dir` if the pinned tokenizer is stored outside the default feasibility path. Add `--shard 0` through `--shard 3` to run a single shard. Rerun the generation command to resume the remaining work.
+
+The versioned catalog resolves 278 distinct mock scenarios from seed 0. It selects 80 rows from each of the runtime, contract, observation, and write families, plus ten for each of the four hard-negative types. Each exported action comes from an executable label. Alternate accepted decisions are recorded in private lineage.
+
+The final `train.jsonl` contains 360 rows and `manifest.json` records the quota counts, tokenizer lengths, and file checksums. Generation publishes these files only when every quota is met and the selected records pass the 2,048-token limit without truncation. The offline verifier reconstructs the final files from the sealed clean and recovery evidence, checks the authored tool references, and recomputes the tokenizer results.

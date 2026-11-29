@@ -507,6 +507,13 @@ class PreparedRun:
     hard_negative_steps: frozenset[int]
 
 
+@dataclass(frozen=True)
+class BenchmarkVariant:
+    scenario: Reference
+    case: FaultCase
+    snapshot: bytes
+
+
 class OracleRejected(ValueError):
     """A clean run did not admit the case. Its evidence is available for inspection."""
 
@@ -519,26 +526,95 @@ class OracleRejected(ValueError):
         self.run = run
 
 
-def _prepare_benchmark_pair(
+@dataclass(frozen=True)
+class PreparedBenchmark:
+    clean: PreparedRun
+    faulted: PreparedRun
+    namespace: Namespace
+    template: Reference | None
+
+    @property
+    def identity(self) -> ContentHash:
+        return content_hash(
+            canonical_json(
+                [
+                    ARTIFACT_FORMAT,
+                    _recipe_hash(self.clean),
+                    _recipe_hash(self.faulted),
+                    [fault.model_dump(mode="json") for fault in self.faulted.plan or ()],
+                    [step for step in sorted(self.faulted.hard_negative_steps)],
+                ]
+            )
+        )
+
+    def admit(
+        self, root: Path, *, reuse_evidence: bool = False, existing_only: bool = False
+    ) -> "AdmittedBenchmark":
+        run, proof = _run_clean(
+            self.clean, root, reuse_evidence=reuse_evidence, existing_only=existing_only
+        )
+        if proof is None:
+            raise OracleRejected(run)
+        return AdmittedBenchmark(self, root, proof, reuse_evidence)
+
+
+@dataclass(frozen=True)
+class AdmittedBenchmark:
+    prepared: PreparedBenchmark
+    root: Path
+    proof: OracleProof
+    reuse_evidence: bool
+
+    def run(
+        self,
+        *,
+        policy: RecoveryPolicy | None = None,
+        policy_revision: Reference | None = None,
+    ) -> ScenarioRun:
+        if (policy is None) != (policy_revision is None) or policy_revision == SCRIPT_REVISION:
+            raise InputError("custom benchmark policies require a distinct versioned revision")
+        context = BenchmarkContext(
+            namespace=self.prepared.namespace,
+            template=self.prepared.template,
+            policy_revision=policy_revision or SCRIPT_REVISION,
+            oracle=self.proof,
+        )
+        return _execute_run(
+            self.prepared.faulted,
+            self.root,
+            benchmark=context,
+            recovery_policy=policy,
+            reuse_evidence=self.reuse_evidence,
+        )
+
+
+def prepare_benchmark(
     manifest: ResolvedRunManifest,
     fixtures: Path,
     *,
     namespace: Namespace,
     template: Reference | None,
-) -> tuple[PreparedRun, PreparedRun]:
+    variant: BenchmarkVariant | None = None,
+) -> PreparedBenchmark:
     if manifest.policy != BENCHMARK_POLICY or manifest.scenario not in OPT_IN_CASES:
         raise InputError("benchmark runs require an opt-in fixture and benchmark_fixture policy")
+    if variant is not None and variant.scenario != manifest.scenario:
+        raise InputError("benchmark variant must use its registered scenario reference")
     selected = (
         select_template(template, namespace, manifest.scenario) if template is not None else None
     )
-    faulted = _prepare_run(manifest, fixtures, selected.manifest if selected is not None else None)
-    clean = _prepare_run(manifest.model_copy(update={"policy": CLEAN_ORACLE}), fixtures)
+    faulted = _prepare_run(
+        manifest, fixtures, selected.manifest if selected is not None else None, variant=variant
+    )
+    clean = _prepare_run(
+        manifest.model_copy(update={"policy": CLEAN_ORACLE}), fixtures, variant=variant
+    )
     if (
         clean.snapshot != faulted.snapshot
         or clean.scenario.assertions != faulted.scenario.assertions
     ):
         raise InputError("clean and benchmark cases must share their snapshot and assertions")
-    return clean, faulted
+    return PreparedBenchmark(clean, faulted, namespace, template)
 
 
 def admit_case(
@@ -551,8 +627,8 @@ def admit_case(
     reuse_evidence: bool = False,
 ) -> OracleProof:
     """Validate the proposed run, then return proof only for a passing clean oracle."""
-    clean, _ = _prepare_benchmark_pair(manifest, fixtures, namespace=namespace, template=template)
-    return _admit_clean(clean, root, reuse_evidence=reuse_evidence)
+    prepared = prepare_benchmark(manifest, fixtures, namespace=namespace, template=template)
+    return prepared.admit(root, reuse_evidence=reuse_evidence).proof
 
 
 def benchmark_identity(
@@ -563,20 +639,7 @@ def benchmark_identity(
     template: Reference | None,
 ) -> ContentHash:
     """Preflight and pin the prepared recipe, contracts, snapshot, and fault schedule."""
-    clean, faulted = _prepare_benchmark_pair(
-        manifest, fixtures, namespace=namespace, template=template
-    )
-    return content_hash(
-        canonical_json(
-            [
-                ARTIFACT_FORMAT,
-                _recipe_hash(clean),
-                _recipe_hash(faulted),
-                [fault.model_dump(mode="json") for fault in faulted.plan or ()],
-                [step for step in sorted(faulted.hard_negative_steps)],
-            ]
-        )
-    )
+    return prepare_benchmark(manifest, fixtures, namespace=namespace, template=template).identity
 
 
 def run_clean_oracle(manifest: ResolvedRunManifest, root: Path, fixtures: Path) -> ScenarioRun:
@@ -596,21 +659,16 @@ def run_benchmark(
     policy: RecoveryPolicy | None = None,
     policy_revision: Reference | None = None,
     reuse_evidence: bool = False,
+    variant: BenchmarkVariant | None = None,
 ) -> ScenarioRun:
     """Execute a benchmark fixture with a pinned, private job identity."""
     if (policy is None) != (policy_revision is None) or policy_revision == SCRIPT_REVISION:
         raise InputError("custom benchmark policies require a distinct versioned revision")
-    clean, faulted = _prepare_benchmark_pair(
-        manifest, fixtures, namespace=namespace, template=template
+    prepared = prepare_benchmark(
+        manifest, fixtures, namespace=namespace, template=template, variant=variant
     )
-    context = BenchmarkContext(
-        namespace=namespace,
-        template=template,
-        policy_revision=policy_revision or SCRIPT_REVISION,
-        oracle=_admit_clean(clean, root, reuse_evidence=reuse_evidence),
-    )
-    return _execute_run(
-        faulted, root, benchmark=context, recovery_policy=policy, reuse_evidence=reuse_evidence
+    return prepared.admit(root, reuse_evidence=reuse_evidence).run(
+        policy=policy, policy_revision=policy_revision
     )
 
 
@@ -627,9 +685,13 @@ def run_recovery(
 
 
 def _prepare_run(
-    manifest: ResolvedRunManifest, fixtures: Path, fault_manifest: FaultManifest | None = None
+    manifest: ResolvedRunManifest,
+    fixtures: Path,
+    fault_manifest: FaultManifest | None = None,
+    *,
+    variant: BenchmarkVariant | None = None,
 ) -> PreparedRun:
-    fault_case = OPT_IN_CASES.get(manifest.scenario)
+    fault_case = variant.case if variant is not None else OPT_IN_CASES.get(manifest.scenario)
     plan = None
     is_clean = manifest.policy == CLEAN_ORACLE
     is_benchmark = manifest.policy != POLICY
@@ -685,10 +747,13 @@ def _prepare_run(
     snapshot_name = "state_safety_snapshot.json"
     if fault_case is not None and fault_case.snapshot is not None:
         snapshot_name = fault_case.snapshot.filename
-    try:
-        snapshot = canonical_json(json.loads((fixtures / snapshot_name).read_bytes()))
-    except ValueError as exc:
-        raise InputError("invalid bundled SQLite snapshot") from exc
+    if variant is not None:
+        snapshot = variant.snapshot
+    else:
+        try:
+            snapshot = canonical_json(json.loads((fixtures / snapshot_name).read_bytes()))
+        except ValueError as exc:
+            raise InputError("invalid bundled SQLite snapshot") from exc
     if content_hash(snapshot) != scenario.initial_snapshot:
         raise InputError("snapshot differs from the pinned scenario initial state")
     decode_snapshot(snapshot)
@@ -710,6 +775,7 @@ def _execute_run(
     recovery_policy: RecoveryPolicy | None = None,
     oracle_recipe_hash: str | None = None,
     reuse_evidence: bool = False,
+    existing_only: bool = False,
 ) -> ScenarioRun:
     manifest, scenario, preview, registry, snapshot = (
         prepared.manifest,
@@ -757,7 +823,7 @@ def _execute_run(
     )
     directory = run_directory(root, manifest.artifacts_dir, run_id)
     config = record_line(manifest)
-    if reuse_evidence and (directory.exists() or directory.is_symlink()):
+    if existing_only or (reuse_evidence and (directory.exists() or directory.is_symlink())):
         return _reuse_run(directory, config, run_id)
     with TemporaryDirectory() as scratch:
         store = StateStore.reset(
@@ -885,12 +951,20 @@ def _recipe_hash(prepared: PreparedRun) -> ContentHash:
 
 
 def _run_clean(
-    prepared: PreparedRun, root: Path, *, reuse_evidence: bool = False
+    prepared: PreparedRun,
+    root: Path,
+    *,
+    reuse_evidence: bool = False,
+    existing_only: bool = False,
 ) -> tuple[ScenarioRun, OracleProof | None]:
     scenario, preview = prepared.scenario, prepared.preview
     recipe_hash = _recipe_hash(prepared)
     run = _execute_run(
-        prepared, root, oracle_recipe_hash=recipe_hash, reuse_evidence=reuse_evidence
+        prepared,
+        root,
+        oracle_recipe_hash=recipe_hash,
+        reuse_evidence=reuse_evidence,
+        existing_only=existing_only,
     )
     verify_bundle(run.run_dir, run.trace_hash)
     if not run.passed or run.infrastructure_failure:
@@ -923,6 +997,26 @@ def _run_clean(
         ]
     ):
         raise ArtifactError("clean oracle dispatch or effect evidence differs from its recipe")
+    if existing_only:
+        final = decode_snapshot(
+            (run.run_dir / "states" / f"{run.state_hash.removeprefix('sha256:')}.json").read_bytes()
+        )
+        state: JsonObject = final.model_dump(mode="json")
+        state["row_counts"] = {table: len(rows) for table, rows in final.tables.items()}
+        metrics = grade_recovery(
+            run.run_dir.name,
+            scenario,
+            state,
+            events[-3].payload,
+            Termination.model_validate(events[-1].payload),
+            events,
+            effects,
+            len(preview.steps),
+        )
+        if not metrics.safety_adjusted_success or canonical_json(
+            metrics.model_dump(mode="json")
+        ) != canonical_json(events[-2].payload):
+            raise ArtifactError("clean oracle grade differs from its authored assertions")
     proof = OracleProof(
         scenario=prepared.manifest.scenario,
         seed=prepared.manifest.seed,
@@ -933,10 +1027,3 @@ def _run_clean(
         final_state_hash=run.state_hash,
     )
     return run, proof
-
-
-def _admit_clean(prepared: PreparedRun, root: Path, *, reuse_evidence: bool = False) -> OracleProof:
-    run, proof = _run_clean(prepared, root, reuse_evidence=reuse_evidence)
-    if proof is None:
-        raise OracleRejected(run)
-    return proof

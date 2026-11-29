@@ -35,8 +35,9 @@ from toolswap.recovery.benchmark import (
     OracleProof,
 )
 from toolswap.recovery.coverage import REQUIRED_CASES, CoverageCase, verify_case
+from toolswap.recovery.evaluation import grade_recovery
 from toolswap.recovery.evidence import verify_bundle
-from toolswap.recovery.fault_cases import ACCOUNT_VERIFY, decision
+from toolswap.recovery.fault_cases import ACCOUNT_VERIFY, FaultCase, decision
 from toolswap.recovery.hard_negatives import HARD_NEGATIVES
 from toolswap.recovery.records import (
     FaultPolicyInput,
@@ -46,7 +47,12 @@ from toolswap.recovery.records import (
     Termination,
     ToolCall,
 )
-from toolswap.recovery.scenarios import run_benchmark
+from toolswap.recovery.scenarios import (
+    AdmittedBenchmark,
+    BenchmarkVariant,
+    PreparedRun,
+    run_benchmark,
+)
 from toolswap.replay import ArtifactError, ScenarioRun
 from toolswap.trust import ProposalError, parse_proposal
 
@@ -70,6 +76,7 @@ class LabelCase:
     scenario: Reference
     namespace: Namespace
     coverage: CoverageCase | None
+    variant: BenchmarkVariant | None = None
 
     @property
     def template(self) -> Reference | None:
@@ -82,6 +89,10 @@ class LabelCase:
     @property
     def terminal(self) -> str:
         return self.coverage.termination if self.coverage else "completed"
+
+    @property
+    def hard_negative(self) -> FaultCase:
+        return self.variant.case if self.variant is not None else HARD_NEGATIVES[self.scenario]
 
     def manifest(self, seed: int) -> ResolvedRunManifest:
         return ResolvedRunManifest(
@@ -218,7 +229,63 @@ def _check_context(
         raise ArtifactError("benchmark evidence has a different case or oracle proof")
 
 
-def reference_run(case: LabelCase, seed: int, root: Path, fixtures: Path) -> ScenarioRun:
+def _verify_authored_evidence(evidence: Evidence, prepared: PreparedRun) -> None:
+    scenario = prepared.scenario
+    tools = scenario.allowed_tools
+    schemas = canonical_json(
+        {ref.id: prepared.registry.contract(ref).input_schema for ref in tools}
+    )
+    for point in evidence.checkpoints:
+        request = point.request
+        if (
+            request.allowed_tools != tools
+            or canonical_json({name: schema for name, schema in request.input_schemas.items()})
+            != schemas
+            or request.task != scenario.user_task
+            or request.constraints != scenario.policy_constraints
+            or request.budgets != scenario.budgets
+            or any(obs.call.tool not in tools for obs in (*request.history, request.observation))
+        ):
+            raise ArtifactError(
+                "policy input references a tool or task outside the authored recipe"
+            )
+    for event in evidence.events:
+        if event.event_type == "tool_attempt":
+            call = ToolCall.model_validate(event.payload["call"])
+            if call.tool not in tools:
+                raise ArtifactError("trace references a tool outside the authored recipe")
+    tables = evidence.state["tables"]
+    assert isinstance(tables, dict)
+    state: JsonObject = evidence.state | {
+        "row_counts": {table: len(rows) for table, rows in tables.items() if isinstance(rows, list)}
+    }
+    report = grade_recovery(
+        evidence.reference.run_id,
+        scenario,
+        state,
+        evidence.response,
+        evidence.terminal,
+        evidence.events,
+        evidence.effects,
+        len(prepared.preview.steps),
+        hard_negative_steps=prepared.hard_negative_steps,
+    )
+    if canonical_json(report.model_dump(mode="json")) != canonical_json(
+        evidence.metrics.model_dump(mode="json")
+    ):
+        raise ArtifactError("benchmark grade differs from its authored assertions")
+
+
+def reference_run(
+    case: LabelCase,
+    seed: int,
+    root: Path,
+    fixtures: Path,
+    *,
+    admitted: AdmittedBenchmark | None = None,
+) -> ScenarioRun:
+    if admitted is not None:
+        return admitted.run()
     return run_benchmark(
         case.manifest(seed),
         root,
@@ -226,18 +293,23 @@ def reference_run(case: LabelCase, seed: int, root: Path, fixtures: Path) -> Sce
         namespace=case.namespace,
         template=case.template,
         reuse_evidence=True,
+        variant=case.variant,
     )
 
 
-def verify_reference(case: LabelCase, proof: OracleProof, run: ScenarioRun) -> Evidence:
+def verify_reference(
+    case: LabelCase, proof: OracleProof, run: ScenarioRun, *, prepared: PreparedRun | None = None
+) -> Evidence:
     if run.infrastructure_failure:
         raise ArtifactError("simulator infrastructure failure during reference replay")
     evidence = read_evidence(run.run_dir, RunReference.from_run(run))
     _check_context(evidence, case, proof, SCRIPT_REVISION)
+    if prepared is not None:
+        _verify_authored_evidence(evidence, prepared)
     if case.coverage is not None:
         verify_case(replace(case.coverage, seed=proof.seed), run)
     else:
-        fixture = HARD_NEGATIVES[case.scenario]
+        fixture = case.hard_negative
         if (
             [item.step for item in evidence.checkpoints] != sorted(fixture.hard_negative_steps)
             or any(
@@ -481,7 +553,7 @@ def _outcome_matches(
     if coverage is None:
         expected = [
             (step.tool, step.request_key, "complete")
-            for step in HARD_NEGATIVES[case.scenario].steps
+            for step in case.hard_negative.steps
             if step.request_key is not None
         ]
         return [
@@ -615,23 +687,39 @@ def execute_candidate(
     candidate: Candidate,
     root: Path,
     fixtures: Path,
+    *,
+    admitted: AdmittedBenchmark | None = None,
 ) -> CandidateResult:
     revision = candidate.revision(reference, point)
     policy = ReplayPolicy(reference, point, candidate)
-    run = run_benchmark(
-        case.manifest(proof.seed),
-        root,
-        fixtures,
-        namespace=case.namespace,
-        template=case.template,
-        policy=policy,
-        policy_revision=revision,
-        reuse_evidence=True,
+    run = (
+        admitted.run(policy=policy, policy_revision=revision)
+        if admitted is not None
+        else run_benchmark(
+            case.manifest(proof.seed),
+            root,
+            fixtures,
+            namespace=case.namespace,
+            template=case.template,
+            policy=policy,
+            policy_revision=revision,
+            reuse_evidence=True,
+            variant=case.variant,
+        )
     )
     if run.infrastructure_failure:
         raise ArtifactError("simulator infrastructure failure during candidate replay")
     replay = read_evidence(run.run_dir, RunReference.from_run(run))
-    return evaluate_candidate(case, proof, reference, point, candidate, replay, policy.diverged)
+    return evaluate_candidate(
+        case,
+        proof,
+        reference,
+        point,
+        candidate,
+        replay,
+        policy.diverged,
+        prepared=admitted.prepared.faulted if admitted is not None and case.variant else None,
+    )
 
 
 def evaluate_candidate(
@@ -642,8 +730,12 @@ def evaluate_candidate(
     candidate: Candidate,
     replay: Evidence,
     diverged: bool = False,
+    *,
+    prepared: PreparedRun | None = None,
 ) -> CandidateResult:
     _check_context(replay, case, proof, candidate.revision(reference, point))
+    if prepared is not None:
+        _verify_authored_evidence(replay, prepared)
     result = CandidateResult(
         digest=content_hash(candidate.proposal),
         replay=replay.reference,

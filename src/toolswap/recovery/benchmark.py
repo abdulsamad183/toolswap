@@ -143,6 +143,11 @@ TEMPLATES = index_templates(
             ),
         ),
         template(
+            "truncated_read",
+            "fault_observation",
+            fault_spec("truncated", "after_result", parameters={"field": "verified"}),
+        ),
+        template(
             "wrong_resource", "fault_wrong_resource", fault_spec("timeout", "before_dispatch")
         ),
         template(

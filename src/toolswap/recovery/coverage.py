@@ -194,7 +194,7 @@ OPTIONAL_TEMPLATES = tuple(
 )
 
 
-def _family(transform: str) -> Family:
+def fault_family(transform: str) -> Family:
     if transform in RUNTIME_ERRORS:
         return "runtime"
     if transform in CONTRACT_DRIFTS:
@@ -313,7 +313,7 @@ def verify_case(case: CoverageCase, run: ScenarioRun) -> tuple[set[Action], set[
         require(
             evaluate_assertion(assertion, document).passed, f"failed check {assertion.assertion_id}"
         )
-    return {item[0] for item in case.guards}, {_family(f.transform.id) for f in faults}
+    return {item[0] for item in case.guards}, {fault_family(f.transform.id) for f in faults}
 
 
 def verify_required_coverage(runs: Iterable[tuple[CoverageCase, ScenarioRun]]) -> None:
