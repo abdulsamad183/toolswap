@@ -129,6 +129,12 @@ class Environment(VersionedRecord):
     system: NonEmpty
     machine: NonEmpty
 
+    @classmethod
+    def current(cls) -> "Environment":
+        return cls(
+            python=platform.python_version(), system=platform.system(), machine=platform.machine()
+        )
+
 
 class ReleaseManifest(VersionedRecord):
     schema_version: Literal["1.0.0"] = SCHEMA_VERSION
@@ -240,9 +246,11 @@ def _release_rows(
     return rows, outcome, counts
 
 
-def _dataset_card(counts: CoverageCounts, outcome: ReviewResult) -> bytes:
+def _dataset_card(
+    counts: CoverageCounts, outcome: ReviewResult, *, profile: Literal["smoke", "core"] = "smoke"
+) -> bytes:
     lines = [
-        "# ToolSwap synthetic recovery smoke dataset",
+        f"# ToolSwap synthetic recovery {profile} dataset",
         "",
         "Version 1.0.0",
         "",
@@ -298,12 +306,14 @@ def code_revision() -> str:
     return content_hash(canonical_json(files))
 
 
-def _package(
-    candidate: AuditedDataset, reviews: ReviewLog, workspace: Path, environment: Environment
-) -> tuple[ReleaseManifest, dict[str, bytes]]:
-    if candidate.report.findings:
-        raise ReleaseBlocked(candidate.report.findings)
-    rows, review_result, counts = _release_rows(candidate, reviews)
+def release_files(
+    rows: tuple[SplitRow, ...],
+    config: VersionedRecord,
+    report: AuditReport,
+    reviews: ReviewLog,
+    review_result: ReviewResult,
+    card: bytes,
+) -> dict[str, bytes]:
     reviews = reviews.model_copy(
         update={
             "reviews": tuple(
@@ -311,13 +321,11 @@ def _package(
             )
         }
     )
-    data = _data_files(rows)
-    model_checksums = {name: content_hash(payload) for name, payload in data.items()}
-    files = data | {
-        "README.md": _dataset_card(counts, review_result),
-        _CONFIG: record_line(candidate.config),
+    return _data_files(rows) | {
+        "README.md": card,
+        _CONFIG: record_line(config),
         _REVIEWS: record_line(reviews),
-        "private/audit_report.json": record_line(candidate.report),
+        "private/audit_report.json": record_line(report),
         "private/split_policy.json": record_line(SPLIT_POLICY),
         "private/review_result.json": record_line(review_result),
         "private/lineage.jsonl": b"".join(
@@ -332,23 +340,33 @@ def _package(
             for row in rows
         ),
     }
+
+
+def build_release_manifest(
+    files: dict[str, bytes],
+    sources: tuple[AuditedSource, ...],
+    counts: CoverageCounts,
+    tokenizer: TokenizerIdentity,
+    workspace: Path,
+    environment: Environment,
+    *,
+    audit_revision: str | None = None,
+) -> ReleaseManifest:
+    files[_ENVIRONMENT] = record_line(environment)
     checksums = {name: content_hash(payload) for name, payload in files.items()}
-    smoke = next(source.manifest for source in candidate.sources if source.pin.kind == "smoke")
-    assert isinstance(smoke, SmokeManifest)
-    revision = code_revision()
+    model_checksums = {name: checksums[name] for name in _DATA_FILES.values()}
+    revision = audit_revision or code_revision()
     lockfile = content_hash(read_artifact(workspace, "uv.lock", "uv.lock"))
-    payload = record_line(environment)
-    checksums[_ENVIRONMENT] = content_hash(payload)
     release_id = stable_id(
         "dataset_release", 0, SCHEMA_VERSION, dict(checksums), revision, lockfile
     )
-    manifest = ReleaseManifest(
+    return ReleaseManifest(
         release_id=release_id,
-        sources=candidate.config.sources,
-        root_seeds={source.pin.kind: source.manifest.root_seed for source in candidate.sources},
+        sources=tuple(source.pin for source in sources),
+        root_seeds={source.pin.kind: source.manifest.root_seed for source in sources},
         audit_revision=revision,
         lockfile_hash=lockfile,
-        tokenizer=smoke.tokenizer,
+        tokenizer=tokenizer,
         counts=counts,
         split_content_hash=content_hash(canonical_json(dict(model_checksums))),
         training_files=(_DATA_FILES["train"],),
@@ -356,14 +374,50 @@ def _package(
         sealed_evaluation_files=tuple(_DATA_FILES[cohort] for cohort in EVALUATION_COHORTS),
         checksums=checksums,
     )
-    files.update({_ENVIRONMENT: payload, _MANIFEST: record_line(manifest)})
+
+
+def scan_release_files(files: dict[str, bytes]) -> None:
     privacy = tuple(
         finding
         for name, data in sorted(files.items())
-        for finding in scan_file(name, data, model_facing=name in model_checksums)
+        for finding in scan_file(name, data, model_facing=name in _DATA_FILES.values())
     )
     if privacy:
         raise ReleaseBlocked(privacy)
+
+
+def _package(
+    candidate: AuditedDataset,
+    reviews: ReviewLog,
+    workspace: Path,
+    environment: Environment,
+    *,
+    audit_revision: str | None = None,
+) -> tuple[ReleaseManifest, dict[str, bytes]]:
+    if candidate.report.findings:
+        raise ReleaseBlocked(candidate.report.findings)
+    rows, review_result, counts = _release_rows(candidate, reviews)
+    files = release_files(
+        rows,
+        candidate.config,
+        candidate.report,
+        reviews,
+        review_result,
+        _dataset_card(counts, review_result),
+    )
+    smoke = next(source.manifest for source in candidate.sources if source.pin.kind == "smoke")
+    assert isinstance(smoke, SmokeManifest)
+    manifest = build_release_manifest(
+        files,
+        candidate.sources,
+        counts,
+        smoke.tokenizer,
+        workspace,
+        environment,
+        audit_revision=audit_revision,
+    )
+    files[_MANIFEST] = record_line(manifest)
+    scan_release_files(files)
     return manifest, files
 
 
@@ -378,9 +432,7 @@ def publish_release(
         for source in candidate.sources
     ):
         raise InputError("release and source job directories must be disjoint")
-    environment = Environment(
-        python=platform.python_version(), system=platform.system(), machine=platform.machine()
-    )
+    environment = Environment.current()
     manifest, files = _package(candidate, reviews, workspace, environment)
     folder = root / manifest.release_id
     publish_artifacts(folder, files)
@@ -398,38 +450,69 @@ def _release_record[T: VersionedRecord](root: Path, name: str, model: type[T]) -
     return record
 
 
-def verify_release(folder: Path, workspace: Path, fixtures: Path) -> ReleaseManifest:
+def checked_release_root(folder: Path, workspace: Path) -> Path:
     workspace = workspace.resolve()
     root = folder.absolute()
     if root.resolve() != root or not root.is_relative_to(workspace):
         raise InputError("release directory must use a canonical workspace path")
+    return root
+
+
+def verify_release_checksums(
+    root: Path, stored: ReleaseManifest, extra: frozenset[str] = frozenset()
+) -> None:
+    allowed = (
+        set(_DATA_FILES.values())
+        | {
+            _CONFIG,
+            _ENVIRONMENT,
+            _REVIEWS,
+            "README.md",
+            "private/audit_report.json",
+            "private/lineage.jsonl",
+            "private/review_result.json",
+            "private/split_policy.json",
+        }
+        | extra
+    )
+    if stored.checksums.keys() != allowed:
+        raise AuditFailure("unexpected_release_references", _MANIFEST)
+    for name, expected in sorted(stored.checksums.items()):
+        if content_hash(read_artifact(root, name, name)) != expected:
+            raise AuditFailure("release_checksum_mismatch", name)
+
+
+@dataclass(frozen=True)
+class VerifiedSmokeRelease:
+    manifest: ReleaseManifest
+    candidate: AuditedDataset
+    reviews: ReviewLog
+
+
+def read_verified_smoke_release(
+    folder: Path, workspace: Path, fixtures: Path
+) -> VerifiedSmokeRelease:
+    workspace = workspace.resolve()
+    root = checked_release_root(folder, workspace)
     stored = _release_record(root, _MANIFEST, ReleaseManifest)
     config = _release_record(root, _CONFIG, ReleaseConfig)
     reviews = _release_record(root, _REVIEWS, ReviewLog)
     environment = _release_record(root, _ENVIRONMENT, Environment)
     if root != canonical_root(workspace, config.release_dir) / stored.release_id:
         raise AuditFailure("release_identity_mismatch", _MANIFEST)
-    allowed = set(_DATA_FILES.values()) | {
-        _CONFIG,
-        _ENVIRONMENT,
-        _REVIEWS,
-        "README.md",
-        "private/audit_report.json",
-        "private/lineage.jsonl",
-        "private/review_result.json",
-        "private/split_policy.json",
-    }
-    if stored.checksums.keys() != allowed:
-        raise AuditFailure("unexpected_release_references", _MANIFEST)
-    for name, expected in sorted(stored.checksums.items()):
-        if content_hash(read_artifact(root, name, name)) != expected:
-            raise AuditFailure("release_checksum_mismatch", name)
+    verify_release_checksums(root, stored)
     candidate = audit_dataset(config, workspace, fixtures)
-    expected_manifest, files = _package(candidate, reviews, workspace, environment)
+    expected_manifest, files = _package(
+        candidate, reviews, workspace, environment, audit_revision=stored.audit_revision
+    )
     if expected_manifest != stored:
         raise AuditFailure("release_manifest_mismatch", _MANIFEST)
     try:
         verify_artifacts(root, files)
     except ArtifactError as exc:
         raise AuditFailure("release_inventory_mismatch", _MANIFEST) from exc
-    return stored
+    return VerifiedSmokeRelease(stored, candidate, reviews)
+
+
+def verify_release(folder: Path, workspace: Path, fixtures: Path) -> ReleaseManifest:
+    return read_verified_smoke_release(folder, workspace, fixtures).manifest

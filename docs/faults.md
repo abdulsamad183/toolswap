@@ -117,3 +117,46 @@ Keep the sealed source job directories available at the paths recorded in the re
 so that verification can recheck the original evidence. Use `split_content_hash` to compare
 the five data files across environments. The bundle identity also binds the review log,
 provenance, and environment metadata.
+
+## Generate and review the core dataset
+
+Use the same pinned Qwen tokenizer and keep the verified smoke release and its
+source jobs available. The core generation manifest pins seed 1 and eight shards.
+
+```sh
+uv run --locked --extra mlx toolswap dataset generate --manifest examples/benchmark/core-v1.yaml
+uv run --locked --extra mlx toolswap dataset audit --manifest examples/benchmark/core-release-v1.yaml --review-queue > core-review-bundle.json
+```
+
+Use `--shard 0` through `--shard 7` on `generate` to run one shard, or rerun the
+same command to resume. The release config pins the final core generation
+manifest and the approved smoke release. Compare their SHA-256 digests before
+using a different generation run or smoke release. Pass `--tokenizer-dir` when
+the pinned tokenizer is stored outside the default feasibility path.
+
+The audit retains all 320 smoke training rows and selects whole variants in
+ordinal order to add 1,680 rows. The 92 validation and sealed evaluation records
+are copied from the smoke release. The report includes per-template quotas,
+candidate dispositions, leakage and privacy checks, and tokenizer lengths.
+
+Save `review_log` from the new bundle as `core-review-log.json`. The bundle
+includes verified approvals carried forward from matching earlier evidence.
+Review each pending packet and fill in its verdict, reviewer alias, and reason.
+Keep its `unit_id` and `evidence_hash` intact.
+
+If a reviewer excludes a new variant or leaves a disagreement unresolved,
+preserve that review log. In the release config, append a `review_rounds` entry
+with the workspace-relative `path` to the log and its `review_hash`. The hash is
+the SHA-256 of the canonical `record_line(ReviewLog.model_validate_json(...))`,
+including its trailing newline. Rerun audit to promote the next eligible variant
+in that template and collect any new approvals. Each round retains matching
+approvals and reports any quota shortfall.
+
+```sh
+uv run --locked --extra mlx toolswap dataset release --manifest examples/benchmark/core-release-v1.yaml --review-log core-review-log.json
+uv run --locked --extra mlx toolswap dataset verify-release --run-dir "$RELEASE_DIR"
+```
+
+Set `RELEASE_DIR` to the path printed on publication. Offline verification checks
+the file inventory, frozen evaluation checksums, review history, and lineage to
+both source jobs. The manifest records coverage and tokenizer statistics.

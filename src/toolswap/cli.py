@@ -11,13 +11,19 @@ from pydantic import ValidationError
 from toolswap.config import InputError, parse_yaml_record, resolve_config, validation_summary
 from toolswap.contracts import ToolContract
 from toolswap.determinism import canonical_json
+from toolswap.recovery.core_release import (
+    CoreReleaseConfig,
+    audit_core_dataset,
+    parse_release_config,
+    publish_core_release,
+    verify_dataset_release,
+)
 from toolswap.recovery.dataset import generate_dataset, verify_smoke_dataset
-from toolswap.recovery.dataset_audit import AuditFailure, Finding, ReleaseConfig
+from toolswap.recovery.dataset_audit import AuditFailure, Finding
 from toolswap.recovery.dataset_release import (
     ReleaseBlocked,
     audit_dataset,
     publish_release,
-    verify_release,
 )
 from toolswap.recovery.dataset_review import ReviewLog
 from toolswap.recovery.evidence import record_line, verify_bundle
@@ -176,16 +182,26 @@ def dataset_verify_smoke(
 def dataset_audit(
     manifest: Annotated[Path, typer.Option("--manifest")],
     review_queue: Annotated[bool, typer.Option("--review-queue")] = False,
+    tokenizer_dir: Annotated[Path | None, typer.Option("--tokenizer-dir")] = None,
 ) -> None:
     """Audit pinned evidence offline and optionally include the human review queue."""
     try:
-        config = parse_yaml_record(manifest, ReleaseConfig)
-        candidate = audit_dataset(config, Path.cwd().resolve(), FIXTURES)
+        config = parse_release_config(manifest)
+        workspace = Path.cwd().resolve()
+        candidate = (
+            audit_core_dataset(config, workspace, FIXTURES, tokenizer_dir=tokenizer_dir)
+            if isinstance(config, CoreReleaseConfig)
+            else audit_dataset(config, workspace, FIXTURES)
+        )
         record = (
             candidate.reviews()
             if review_queue and not candidate.report.findings
             else candidate.report
         )
+    except AuditFailure as exc:
+        raise _release_failure((exc.finding,), 3) from None
+    except ReleaseBlocked as exc:
+        raise _release_failure(exc.findings, 1) from None
     except (InputError, ValidationError, OSError) as exc:
         raise _failure(exc) from None
     typer.echo(record_line(record).decode(), nl=False)
@@ -206,13 +222,20 @@ def _release_failure(findings: tuple[Finding, ...], code: int) -> typer.Exit:
 def dataset_release(
     manifest: Annotated[Path, typer.Option("--manifest")],
     review_log: Annotated[Path, typer.Option("--review-log")],
+    tokenizer_dir: Annotated[Path | None, typer.Option("--tokenizer-dir")] = None,
 ) -> None:
     """Publish a versioned local release after evidence and reviews pass."""
     workspace = Path.cwd().resolve()
     try:
-        config = parse_yaml_record(manifest, ReleaseConfig)
+        config = parse_release_config(manifest)
         reviews = ReviewLog.model_validate_json(review_log.read_bytes())
-        folder, published = publish_release(config, reviews, workspace, FIXTURES)
+        folder, published = (
+            publish_core_release(config, reviews, workspace, FIXTURES, tokenizer_dir=tokenizer_dir)
+            if isinstance(config, CoreReleaseConfig)
+            else publish_release(config, reviews, workspace, FIXTURES)
+        )
+    except AuditFailure as exc:
+        raise _release_failure((exc.finding,), 3) from None
     except ReleaseBlocked as exc:
         raise _release_failure(exc.findings, 1) from None
     except (InputError, ValidationError, OSError) as exc:
@@ -222,10 +245,15 @@ def dataset_release(
 
 
 @dataset_app.command("verify-release")
-def dataset_verify_release(run_dir: Annotated[Path, typer.Option("--run-dir")]) -> None:
+def dataset_verify_release(
+    run_dir: Annotated[Path, typer.Option("--run-dir")],
+    tokenizer_dir: Annotated[Path | None, typer.Option("--tokenizer-dir")] = None,
+) -> None:
     """Verify the file inventory, split assignments, and sealed lineage offline."""
     try:
-        validated = verify_release(run_dir, Path.cwd(), FIXTURES)
+        validated = verify_dataset_release(
+            run_dir, Path.cwd(), FIXTURES, tokenizer_dir=tokenizer_dir
+        )
     except AuditFailure as exc:
         raise _release_failure((exc.finding,), 3) from None
     except ReleaseBlocked as exc:

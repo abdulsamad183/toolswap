@@ -212,6 +212,8 @@ def review_queue(
     report: SplitReport,
     sources: tuple[AuditedSource, ...],
     seed: int,
+    *,
+    sample: bool = True,
 ) -> tuple[ReviewPacket, ...]:
     assignments: dict[str, Assignment] = {item.unit_id: item for item in report.assignments}
     variants: dict[str, list[tuple[SplitRow, RecordEvidence]]] = defaultdict(list)
@@ -224,15 +226,16 @@ def review_queue(
                 reasons[link.unit_id].add("near_duplicate")
             if any(binding.side_effect != "none" for binding in link.tools):
                 reasons[link.unit_id].add("write_or_scope_sensitive")
-    eligible: dict[str, list[str]] = defaultdict(list)
-    for unit in sorted(variants):
-        if not reasons[unit]:
-            rule = assignments[unit].rule
-            eligible[rule.template.id if rule.template else rule.scenario.id].append(unit)
-    for template, units in sorted(eligible.items()):
-        sample = sorted(units, key=lambda unit: stable_id("review", seed, template, unit))[:3]
-        for unit in sample:
-            reasons[unit].add("seeded_template_sample")
+    if sample:
+        eligible: dict[str, list[str]] = defaultdict(list)
+        for unit in sorted(variants):
+            if not reasons[unit]:
+                rule = assignments[unit].rule
+                eligible[rule.template.id if rule.template else rule.scenario.id].append(unit)
+        for template, units in sorted(eligible.items()):
+            selected = sorted(units, key=lambda unit: stable_id("review", seed, template, unit))[:3]
+            for unit in selected:
+                reasons[unit].add("seeded_template_sample")
 
     roots = {source.pin.kind: source.root / "private" / "evidence" / "runs" for source in sources}
     cache: dict[RunReference, Evidence] = {}

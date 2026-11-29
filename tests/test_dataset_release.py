@@ -493,11 +493,20 @@ def test_ordered_review_gate_and_release_rebuild(full_candidate, tmp_path, monke
         shutil.copytree(source.root, clone / source.pin.run_dir)
     reordered = approved.model_copy(update={"reviews": tuple(reversed(approved.reviews))})
     rebuild, rebuilt = publish_release(candidate.config, reordered, clone, FIXTURES)
+    monkeypatch.setattr(dataset_release, "code_revision", lambda: content_hash(b"new audit code"))
     assert manifest == rebuilt == verify_release(rebuild, clone, FIXTURES)
     for name in {*manifest.checksums, "dataset_manifest.json"}:
         assert (folder / name).read_bytes() == (rebuild / name).read_bytes()
     assert manifest.training_files == ("train/train.jsonl",)
     assert all(name.startswith("evaluator/") for name in manifest.sealed_evaluation_files)
+    for path in ("validation/validation.jsonl", "private/split_policy.json"):
+        frozen = rebuild / path
+        data = frozen.read_bytes()
+        frozen.write_bytes(b"changed frozen asset")
+        with pytest.raises(AuditFailure) as invalid:
+            verify_release(rebuild, clone, FIXTURES)
+        assert invalid.value.finding.code == "release_checksum_mismatch"
+        frozen.write_bytes(data)
     (rebuild / manifest.training_files[0]).write_bytes(b"different bytes")
     with pytest.raises(AuditFailure) as damage:
         verify_release(rebuild, clone, FIXTURES)

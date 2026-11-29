@@ -27,6 +27,7 @@ from toolswap.contracts import (
 )
 from toolswap.determinism import canonical_json, content_hash
 from toolswap.recovery.benchmark import OracleProof
+from toolswap.recovery.core_pool import CorePoolManifest
 from toolswap.recovery.dataset import DatasetConfig, UnitResult, read_dataset_evidence
 from toolswap.recovery.evidence import record_line
 from toolswap.recovery.faults import ResolvedFault
@@ -37,7 +38,7 @@ from toolswap.recovery.smoke_cases import SMOKE_CATALOG, SmokeFamily
 from toolswap.recovery.smoke_gate import TOKENIZER_FILES, TOKENIZER_REVISION, SmokeManifest
 from toolswap.replay import ArtifactError
 
-type SourceKind = Literal["smoke", "evaluation"]
+type SourceKind = Literal["smoke", "evaluation", "core"]
 Revision = Annotated[str, StringConstraints(pattern=r"^(?:[0-9a-f]{40}|sha256:[0-9a-f]{64})$")]
 _RECORD_ID = re.compile(r"sft_[a-f0-9]{64}")
 _MANIFEST = "final/manifest.json"
@@ -63,7 +64,7 @@ class ReleaseConfig(VersionedRecord):
     @model_validator(mode="after")
     def validate_sources(self) -> Self:
         kinds = {source.kind for source in self.sources}
-        if "smoke" not in kinds or len(kinds) != len(self.sources):
+        if "smoke" not in kinds or "core" in kinds or len(kinds) != len(self.sources):
             raise ValueError("pin one smoke source and at most one evaluation source")
         if len({source.run_dir for source in self.sources}) != len(self.sources):
             raise ValueError("source jobs must have distinct directories")
@@ -154,7 +155,7 @@ class AuditedRow:
 class AuditedSource:
     pin: SourcePin
     root: Path
-    manifest: SmokeManifest | EvaluationManifest
+    manifest: SmokeManifest | EvaluationManifest | CorePoolManifest
     rows: tuple[AuditedRow, ...]
 
 

@@ -76,6 +76,35 @@ SMOKE_GROUPS = (
     ),
 )
 SMOKE_RECORD_COUNT = 360
+CORE_CATALOG = Reference(id="core_recovery", version=SCHEMA_VERSION)
+CORE_ROOT_SEED = 1
+CORE_SHARDS = 8
+
+
+@dataclass(frozen=True)
+class CoreGroup:
+    smoke: SmokeGroup
+    target: int
+
+    @property
+    def additions(self) -> int:
+        return self.target - self.smoke.quotas[0]
+
+    @property
+    def pool_size(self) -> int:
+        return (6 * self.additions + 4) // 5
+
+
+_CORE_CONTRACT_TARGETS = {
+    "train.note_rename": 88,
+    "train.deprecated_lookup": 75,
+    "train.unknown_required_field": 86,
+}
+CORE_GROUPS = tuple(
+    CoreGroup(group, _CORE_CONTRACT_TARGETS.get(group.case.id, 125))
+    for group in SMOKE_GROUPS
+    if group.family != "hard_negative"
+)
 
 _LOCATIONS = ("north", "east", "central", "harbor")
 _NOTE_TOPICS = (
@@ -171,10 +200,11 @@ def _materialize(
     root_seed: int,
     base_scenario: Scenario,
     original: Snapshot,
+    identity_namespace: str,
 ) -> SmokeVariant:
     case = group.case
     parent = OPT_IN_CASES[case.scenario]
-    digest = stable_id("smoke_variant", root_seed, SMOKE_CATALOG.version, case.id, ordinal)
+    digest = stable_id(identity_namespace, root_seed, SCHEMA_VERSION, case.id, ordinal)
     seed = int(digest[-16:], 16)
     suffix = digest[-10:]
     topic = _NOTE_TOPICS[ordinal % len(_NOTE_TOPICS)]
@@ -311,11 +341,13 @@ def _materialize(
     )
 
 
-def smoke_variants(fixtures: Path, root_seed: int) -> tuple[SmokeVariant, ...]:
+def _variants(
+    fixtures: Path, root_seed: int, groups: tuple[SmokeGroup, ...], identity_namespace: str
+) -> tuple[SmokeVariant, ...]:
     base = parse_yaml_record(fixtures / "m1_replacement.yaml", Scenario)
     snapshots: dict[str, Snapshot] = {}
     result: list[SmokeVariant] = []
-    for group in SMOKE_GROUPS:
+    for group in groups:
         parent = OPT_IN_CASES[group.case.scenario]
         spec = parent.snapshot
         name = spec.filename if spec else "state_safety_snapshot.json"
@@ -326,7 +358,16 @@ def smoke_variants(fixtures: Path, root_seed: int) -> tuple[SmokeVariant, ...]:
                 raise InputError("smoke template snapshot differs from its pinned initial state")
             snapshots[name] = Snapshot.model_validate_json(data)
         result.extend(
-            _materialize(group, ordinal, root_seed, base, snapshots[name])
+            _materialize(group, ordinal, root_seed, base, snapshots[name], identity_namespace)
             for ordinal in range(group.pool_size)
         )
     return tuple(result)
+
+
+def smoke_variants(fixtures: Path, root_seed: int) -> tuple[SmokeVariant, ...]:
+    return _variants(fixtures, root_seed, SMOKE_GROUPS, "smoke_variant")
+
+
+def core_variants(fixtures: Path) -> tuple[SmokeVariant, ...]:
+    groups = tuple(replace(group.smoke, pool_size=group.pool_size) for group in CORE_GROUPS)
+    return _variants(fixtures, CORE_ROOT_SEED, groups, "core_variant")
