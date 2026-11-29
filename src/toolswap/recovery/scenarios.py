@@ -596,7 +596,9 @@ def prepare_benchmark(
     template: Reference | None,
     variant: BenchmarkVariant | None = None,
 ) -> PreparedBenchmark:
-    if manifest.policy != BENCHMARK_POLICY or manifest.scenario not in OPT_IN_CASES:
+    if manifest.policy != BENCHMARK_POLICY or (
+        manifest.scenario not in OPT_IN_CASES and (variant is None or template is None)
+    ):
         raise InputError("benchmark runs require an opt-in fixture and benchmark_fixture policy")
     if variant is not None and variant.scenario != manifest.scenario:
         raise InputError("benchmark variant must use its registered scenario reference")

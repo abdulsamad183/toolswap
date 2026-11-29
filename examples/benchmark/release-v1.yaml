@@ -1,0 +1,13 @@
+schema_version: 1.0.0
+split_version: 1.0.0
+review_seed: 0
+release_dir: artifacts/dataset-releases
+sources:
+  - kind: smoke
+    run_dir: artifacts/datasets/train/dataset_aae91eb4cf7e5e387765a33acf1b4cebc9a2c6f4a5285c45995e3dbbc432b14f
+    manifest_hash: sha256:9bf8ce9938db9c11b31dd14bb9a80339b97e07c138152b1f4996c72f89e614b7
+    generation_revision: 8f8a21b4881909f72111952b28dc6b7887b10d15
+  - kind: evaluation
+    run_dir: artifacts/datasets/heldout/dataset_7de2f6fc1ceaea4c4d958dc99ae95bfda8fad8626ce898ec7461a88c955dddab
+    manifest_hash: sha256:658fc98c3815e5fe6cc6d46a25819a1d8bf93c873f34b07d4792dce1aab18d8b
+    generation_revision: sha256:67d8ea4a7efead0f5db58a345c48b799cb34b3d20c10b14d88edd1016495e453

@@ -12,7 +12,15 @@ from toolswap.config import InputError, parse_yaml_record, resolve_config, valid
 from toolswap.contracts import ToolContract
 from toolswap.determinism import canonical_json
 from toolswap.recovery.dataset import generate_dataset, verify_smoke_dataset
-from toolswap.recovery.evidence import verify_bundle
+from toolswap.recovery.dataset_audit import AuditFailure, Finding, ReleaseConfig
+from toolswap.recovery.dataset_release import (
+    ReleaseBlocked,
+    audit_dataset,
+    publish_release,
+    verify_release,
+)
+from toolswap.recovery.dataset_review import ReviewLog
+from toolswap.recovery.evidence import record_line, verify_bundle
 from toolswap.recovery.smoke_gate import TOKENIZER_DIRECTORY, SmokeShortfall
 from toolswap.replay import ArtifactError
 from toolswap.scenario import FIXTURES, run_scenario
@@ -24,7 +32,7 @@ config_app = typer.Typer(help="Resolve run configuration.")
 contract_app = typer.Typer(help="Validate versioned tool contracts.")
 scenario_app = typer.Typer(help="Run a local mock scenario.")
 trace_app = typer.Typer(help="Inspect local recovery evidence.")
-dataset_app = typer.Typer(help="Generate verified synthetic recovery records.")
+dataset_app = typer.Typer(help="Generate, audit, and release synthetic recovery records.")
 app.add_typer(config_app, name="config")
 app.add_typer(contract_app, name="contract")
 app.add_typer(scenario_app, name="scenario")
@@ -162,6 +170,70 @@ def dataset_verify_smoke(
     except (InputError, ValidationError, OSError) as exc:
         raise _failure(exc) from None
     typer.echo(f"Integrity: PASS\nRecords: {result.record_count}")
+
+
+@dataset_app.command("audit")
+def dataset_audit(
+    manifest: Annotated[Path, typer.Option("--manifest")],
+    review_queue: Annotated[bool, typer.Option("--review-queue")] = False,
+) -> None:
+    """Audit pinned evidence offline and optionally include the human review queue."""
+    try:
+        config = parse_yaml_record(manifest, ReleaseConfig)
+        candidate = audit_dataset(config, Path.cwd().resolve(), FIXTURES)
+        record = (
+            candidate.reviews()
+            if review_queue and not candidate.report.findings
+            else candidate.report
+        )
+    except (InputError, ValidationError, OSError) as exc:
+        raise _failure(exc) from None
+    typer.echo(record_line(record).decode(), nl=False)
+    if candidate.report.findings:
+        raise typer.Exit(3 if candidate.report.evidence_findings else 1)
+
+
+def _release_failure(findings: tuple[Finding, ...], code: int) -> typer.Exit:
+    typer.echo(
+        canonical_json(
+            {"findings": [finding.model_dump(mode="json") for finding in findings]}
+        ).decode()
+    )
+    return typer.Exit(code)
+
+
+@dataset_app.command("release")
+def dataset_release(
+    manifest: Annotated[Path, typer.Option("--manifest")],
+    review_log: Annotated[Path, typer.Option("--review-log")],
+) -> None:
+    """Publish a versioned local release after evidence and reviews pass."""
+    workspace = Path.cwd().resolve()
+    try:
+        config = parse_yaml_record(manifest, ReleaseConfig)
+        reviews = ReviewLog.model_validate_json(review_log.read_bytes())
+        folder, published = publish_release(config, reviews, workspace, FIXTURES)
+    except ReleaseBlocked as exc:
+        raise _release_failure(exc.findings, 1) from None
+    except (InputError, ValidationError, OSError) as exc:
+        raise _failure(exc) from None
+    typer.echo(f"Release: {folder.relative_to(workspace)}")
+    typer.echo(f"Split content hash: {published.split_content_hash}")
+
+
+@dataset_app.command("verify-release")
+def dataset_verify_release(run_dir: Annotated[Path, typer.Option("--run-dir")]) -> None:
+    """Verify the file inventory, split assignments, and sealed lineage offline."""
+    try:
+        validated = verify_release(run_dir, Path.cwd(), FIXTURES)
+    except AuditFailure as exc:
+        raise _release_failure((exc.finding,), 3) from None
+    except ReleaseBlocked as exc:
+        raise _release_failure(exc.findings, 3) from None
+    except (InputError, ValidationError, OSError) as exc:
+        raise _failure(exc) from None
+    typer.echo(f"Integrity: PASS\nRelease: {validated.release_id}")
+    typer.echo(f"Split content hash: {validated.split_content_hash}")
 
 
 def main() -> None:

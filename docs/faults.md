@@ -65,7 +65,7 @@ This job exercises the eight required fault fixtures and four hard negatives at 
 
 Open `final/train.jsonl` under the printed artifact directory. Each row contains a version, a content-derived record ID, the exact public policy input, and one executable target. For the transient read timeout, the private label contains both verified options and the exported row uses the reference retry. The run bundles, candidate outcomes, and record lineage are under `private/`.
 
-Run the same command again to resume. A manifest can set `shard_count` and pass a zero-based `--shard` to process one partition. The last completed shard publishes the final manifest and checksums. The manifest can also select `case_ids` and `seeds`, or use `namespace: heldout` to generate the held-out catalog in a separate job. Cross-split leakage auditing is a later release gate.
+Run the same command again to resume. A manifest can set `shard_count` and pass a zero-based `--shard` to process one partition. The last completed shard publishes the final manifest and checksums. The manifest can also select `case_ids` and `seeds`, or use `namespace: heldout` to generate the held-out catalog in a separate job. Release assignments follow the split policy below.
 
 An optional workspace-relative `proposals_file` supplies versioned, precomputed candidates. Each entry under `checkpoints` provides `case_id`, `seed`, zero-based `ordinal`, `request_hash`, and a list of JSON proposal strings in `proposals`. The request hash is recorded in the corresponding private label. The generator evaluates at most eight distinct candidates at each checkpoint.
 
@@ -83,3 +83,37 @@ Set `RUN_DIR` to the path on the generator's `Artifacts` line. Both commands acc
 The versioned catalog resolves 278 distinct mock scenarios from seed 0. It selects 80 rows from each of the runtime, contract, observation, and write families, plus ten for each of the four hard-negative types. Each exported action comes from an executable label. Alternate accepted decisions are recorded in private lineage.
 
 The final `train.jsonl` contains 360 rows and `manifest.json` records the quota counts, tokenizer lengths, and file checksums. Generation publishes these files only when every quota is met and the selected records pass the 2,048-token limit without truncation. The offline verifier reconstructs the final files from the sealed clean and recovery evidence, checks the authored tool references, and recomputes the tokenizer results.
+
+## Audit and release the smoke dataset
+
+Generate the original smoke job and the supplemental evaluation job in the same workspace.
+The release example pins both final manifests by SHA-256.
+
+```sh
+uv run --locked toolswap dataset generate --manifest examples/benchmark/release-evaluation-v1.yaml
+uv run --locked toolswap dataset audit --manifest examples/benchmark/release-v1.yaml > audit-report.json
+uv run --locked toolswap dataset audit --manifest examples/benchmark/release-v1.yaml --review-queue > review-bundle.json
+```
+
+Audit reads the sealed checkpoints and independently checks each exported input, target, and
+replay. The split policy assigns whole variants, checks exact and normalized request matches,
+and flags similar tasks with the same tool and observation context. The expected counts before
+review are 320 training, 24 validation, 16 sealed test, 12 schema shift, and 40 hard negatives.
+
+The review bundle contains evidence packets and a `review_log` object. Save that object as
+`review-log.json`. For every packet, fill in the corresponding entry with a reviewer alias,
+a reason, and a verdict of `approve`, `exclude`, or `disagreement`. Each entry refers to the
+hash of its packet. Send adjusted evidence through audit again. A disagreement excludes all
+checkpoints from the variant.
+
+```sh
+uv run --locked toolswap dataset release --manifest examples/benchmark/release-v1.yaml --review-log review-log.json
+uv run --locked toolswap dataset verify-release --run-dir "$RELEASE_DIR"
+```
+
+Set `RELEASE_DIR` to the directory printed by `release`. The package contains a dataset card,
+an explicit training file list, a separate evaluator directory, and a private lineage index.
+Keep the sealed source job directories available at the paths recorded in the release config
+so that verification can recheck the original evidence. Use `split_content_hash` to compare
+the five data files across environments. The bundle identity also binds the review log,
+provenance, and environment metadata.

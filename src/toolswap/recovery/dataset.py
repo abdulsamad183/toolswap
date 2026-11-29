@@ -43,6 +43,7 @@ from toolswap.recovery.labels import (
     select_label,
     verify_reference,
 )
+from toolswap.recovery.release_cases import EVAL_CATALOG, evaluation_variants
 from toolswap.recovery.scenarios import (
     AdmittedBenchmark,
     OracleRejected,
@@ -77,7 +78,7 @@ class DatasetConfig(VersionedRecord):
 
     @model_validator(mode="after")
     def validate_config(self) -> Self:
-        if self.catalog not in (CATALOG, SMOKE_CATALOG):
+        if self.catalog not in (CATALOG, SMOKE_CATALOG, EVAL_CATALOG):
             raise ValueError("unknown dataset catalog revision")
         if not self.seeds or len(set(self.seeds)) != len(self.seeds):
             raise ValueError("dataset seeds must be nonempty and unique")
@@ -90,6 +91,13 @@ class DatasetConfig(VersionedRecord):
             or self.proposals_file
         ):
             raise ValueError("the smoke catalog uses one root seed, authored cases and proposals")
+        if self.catalog == EVAL_CATALOG and (
+            self.namespace != "heldout"
+            or len(self.seeds) != 1
+            or self.case_ids
+            or self.proposals_file
+        ):
+            raise ValueError("the release evaluation catalog uses one held-out root seed")
         return self
 
 
@@ -333,6 +341,13 @@ def _resolve_units(
     workspace: Path,
     fixtures: Path,
 ) -> tuple[tuple[Unit, ...], ContentHash]:
+    if config.catalog == EVAL_CATALOG:
+        return _ordered_units(
+            [
+                _prepare_unit(config, case, seed, (), fixtures, variant_ordinal=ordinal)
+                for case, ordinal, seed in evaluation_variants(config.seeds[0])
+            ]
+        )
     if config.catalog == SMOKE_CATALOG:
         return _ordered_units(
             [
@@ -508,6 +523,8 @@ def _merge(
         "rejections": {reason: count for reason, count in counts.items()},
         "checksums": {name: digest for name, digest in checksums.items()},
     }
+    if config.catalog == EVAL_CATALOG:
+        summary["root_seed"] = config.seeds[0]
     manifest_data = canonical_json(summary) + b"\n"
     if selection is not None:
         assert tokenizer is not None
@@ -566,7 +583,7 @@ def _resolved_config(config: DatasetConfig, units: tuple[Unit, ...]) -> dict[str
         "shard_count": config.shard_count,
         "units": [entry for entry in bindings],
     }
-    if config.catalog == SMOKE_CATALOG:
+    if config.catalog in (SMOKE_CATALOG, EVAL_CATALOG):
         resolved["root_seed"] = config.seeds[0]
     return {"resolved.json": canonical_json(resolved) + b"\n"}
 
@@ -657,13 +674,24 @@ def verify_smoke_dataset(run_dir: Path, fixtures: Path, tokenizer_dir: Path) -> 
     tokenizer = load_smoke_tokenizer(tokenizer_dir)
     if manifest.tokenizer != tokenizer.identity:
         raise ArtifactError("smoke manifest tokenizer differs from the pinned encoder")
+    results = read_dataset_evidence(root, fixtures, config, manifest.work_hash, manifest.unit_count)
+    return _merge(root, config, manifest.work_hash, results, tokenizer=tokenizer, verify_only=True)
+
+
+def read_dataset_evidence(
+    root: Path,
+    fixtures: Path,
+    config: DatasetConfig,
+    expected_work_hash: ContentHash,
+    unit_count: int,
+) -> tuple[UnitResult, ...]:
+    """Load prepared cases and verify the existing evidence without simulator writes."""
     units, work_hash = _resolve_units(config, root, fixtures)
-    if manifest.work_hash != work_hash or manifest.unit_count != len(units):
-        raise ArtifactError("smoke scenario references differ from the authored catalog")
+    if work_hash != expected_work_hash or unit_count != len(units):
+        raise ArtifactError("dataset scenario references differ from the authored catalog")
     verify_artifacts(_checked(root / "private" / "config"), _resolved_config(config, units))
-    results = tuple(
+    return tuple(
         result
         for index, partition in enumerate(_partition_units(units, config.shard_count))
         for result in _run_partition(root, fixtures, index, partition, required=True)
     )
-    return _merge(root, config, work_hash, results, tokenizer=tokenizer, verify_only=True)
