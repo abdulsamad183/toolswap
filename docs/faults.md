@@ -160,3 +160,36 @@ uv run --locked --extra mlx toolswap dataset verify-release --run-dir "$RELEASE_
 Set `RELEASE_DIR` to the path printed on publication. Offline verification checks
 the file inventory, frozen evaluation checksums, review history, and lineage to
 both source jobs. The manifest records coverage and tokenizer statistics.
+
+## Compare dataset sizes and freeze the Step 3 evidence
+
+Run the sizing pilot with the prepared Qwen3-4B model on Apple Silicon.
+
+```sh
+uv run --locked --extra mlx toolswap dataset compare-sizes --manifest examples/benchmark/size-study-v1.yaml
+uv run --locked --extra mlx toolswap dataset compare-sizes --manifest examples/benchmark/size-study-v1.yaml --verify-only
+```
+
+The study compares 320, 1,000, and 2,000 training rows. Each adapter starts from
+the pinned base and trains for one epoch with seed 0 and completion-only loss.
+The midpoint contains every smoke training row and complete released variants,
+ordered by their core pool ordinals within each template. Each inference worker
+receives live policy input for the same ten validation variants. The sealed
+test, schema-shift, and hard-negative files are reserved for final evaluation.
+
+Rerun the first command to reuse verified fits and validation episodes. An
+interrupted fit starts its epoch again. The study's `report/decision.json` binds
+all 30 traces, training inputs, adapter checksums, and paired results. A study
+that recommends keeping 2,000 rows can pass verification. The report records
+the reasons and the extra training compute used at each size.
+
+```sh
+uv run --locked --extra mlx toolswap dataset phase3-gate --manifest examples/benchmark/phase3-gate-v1.yaml
+uv run --locked --extra mlx toolswap dataset phase3-gate --manifest examples/benchmark/phase3-gate-v1.yaml --verify-only
+```
+
+The gate verifies the completed study, the original smoke job, and both releases.
+Its manifest records the coverage replays, evidence-bound review decisions,
+versioned recipes and contracts, and split checksums. Use its explicit training
+and validation file lists for the next phase. Verification reads sealed traces
+and tokenizer assets without running model inference or opening SQLite.

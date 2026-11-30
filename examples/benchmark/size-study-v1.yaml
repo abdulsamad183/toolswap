@@ -1,0 +1,13 @@
+schema_version: 1.0.0
+smoke:
+  run_dir: artifacts/dataset-releases/dataset_release_5ffde2e2b60e4898c410499bdf095a4791d722736cadb05c7f66039eef4a51ef
+  manifest_hash: sha256:fc78727ba3e8925a88fa0b65aa96531fb772ed03a609fc712f4ac94bdd5d0b7c
+core:
+  run_dir: artifacts/dataset-releases/dataset_release_38348cab5c82f05b3791777b7f67ce11bb7d7ff4ebf6e1df2805094ce7769bc1
+  manifest_hash: sha256:7bad0aba4adbcf919e2949eb7fcacd29a0fa326b3596c7f75f55192a3a81c5a6
+model_files:
+  config.json: sha256:cd08d43fc6f59e643b58b114d308a29bbd4ca147d30df6f419fcbe3115dcc2dd
+  model.safetensors: sha256:365a6fff57490ca4e89e354c3295b7f2f60ac3fcb0a8a3fa06e21b80bb4d19ca
+  model.safetensors.index.json: sha256:388d811b8b7c2608dd04cce1bcb04a8bf715d19b42790894e6d3427ff429a777
+  generation_config.json: sha256:2325da0f15bb848e018c5ae071b7943332e9f871d6b60e2ed22ca97d4cb993d2
+  preparation.json: sha256:88f650fb87b20f64140fb520e8ca33eed42dd09e3cc7ac02c8b45a2862bee918

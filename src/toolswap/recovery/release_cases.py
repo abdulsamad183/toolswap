@@ -265,9 +265,13 @@ def _note_variant(
     return replace(fixture, task=task), coverage, _case_tables(account, case_id, old)
 
 
-def evaluation_variants(root_seed: int) -> tuple[tuple[LabelCase, int, int], ...]:
+def evaluation_variants(
+    root_seed: int, *, cohort: Cohort | None = None
+) -> tuple[tuple[LabelCase, int, int], ...]:
     result = []
     for recipe in EVALUATION_RECIPES:
+        if cohort is not None and recipe.cohort != cohort:
+            continue
         template = recipe.template
         for ordinal in range(recipe.variants):
             identity = stable_id("release_eval", root_seed, template.reference.id, ordinal)[-16:]

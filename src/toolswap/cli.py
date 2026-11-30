@@ -27,6 +27,8 @@ from toolswap.recovery.dataset_release import (
 )
 from toolswap.recovery.dataset_review import ReviewLog
 from toolswap.recovery.evidence import record_line, verify_bundle
+from toolswap.recovery.phase3_gate import phase3_gate
+from toolswap.recovery.size_study import run_size_study
 from toolswap.recovery.smoke_gate import TOKENIZER_DIRECTORY, SmokeShortfall
 from toolswap.replay import ArtifactError
 from toolswap.scenario import FIXTURES, run_scenario
@@ -262,6 +264,56 @@ def dataset_verify_release(
         raise _failure(exc) from None
     typer.echo(f"Integrity: PASS\nRelease: {validated.release_id}")
     typer.echo(f"Split content hash: {validated.split_content_hash}")
+
+
+@dataset_app.command("compare-sizes")
+def dataset_compare_sizes(
+    manifest: Annotated[Path, typer.Option("--manifest")],
+    verify_only: Annotated[bool, typer.Option("--verify-only")] = False,
+) -> None:
+    """Train and validate three dataset sizes or verify their sealed comparison."""
+    workspace = Path.cwd().resolve()
+    try:
+        directory, decision = run_size_study(manifest, workspace, FIXTURES, verify_only=verify_only)
+    except AuditFailure as exc:
+        raise _release_failure((exc.finding,), 3) from None
+    except ReleaseBlocked as exc:
+        raise _release_failure(exc.findings, 1) from None
+    except ArtifactError as exc:
+        typer.echo(f"Size study error: {exc}", err=True)
+        raise typer.Exit(3) from None
+    except (InputError, ValidationError, OSError) as exc:
+        raise _failure(exc) from None
+    typer.echo(f"Study: {directory.relative_to(workspace)}")
+    typer.echo(f"Decision: {decision.verdict}")
+
+
+@dataset_app.command("phase3-gate")
+def dataset_phase3_gate(
+    manifest: Annotated[Path, typer.Option("--manifest")],
+    verify_only: Annotated[bool, typer.Option("--verify-only")] = False,
+) -> None:
+    """Seal or verify the Step 3 dataset handoff."""
+    workspace = Path.cwd().resolve()
+    try:
+        directory, report = phase3_gate(manifest, workspace, FIXTURES, verify_only=verify_only)
+    except AuditFailure as exc:
+        raise _release_failure((exc.finding,), 3) from None
+    except ReleaseBlocked as exc:
+        raise _release_failure(exc.findings, 1) from None
+    except SmokeShortfall as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from None
+    except ArtifactError as exc:
+        typer.echo(f"Phase 3 evidence error: {exc}", err=True)
+        raise typer.Exit(3) from None
+    except (InputError, ValidationError, OSError) as exc:
+        raise _failure(exc) from None
+    typer.echo(f"Phase 3 gate: {directory.relative_to(workspace)}")
+    typer.echo(
+        f"Verified coverage: {len(report.fault_families)} families, "
+        f"{len(report.recovery_actions)} actions"
+    )
 
 
 def main() -> None:
