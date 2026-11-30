@@ -8,10 +8,14 @@ import pytest
 from toolswap.contracts import SCHEMA_VERSION, Action, Reference
 from toolswap.determinism import content_hash, stable_id
 from toolswap.recovery import dataset
+from toolswap.recovery.core_pool import CorePoolManifest, PoolVariant
+from toolswap.recovery.dataset_audit import RecordEvidence
 from toolswap.recovery.evidence import record_line
 from toolswap.recovery.labels import _verify_authored_evidence, read_evidence
 from toolswap.recovery.sft import SFTRecord
-from toolswap.recovery.smoke_cases import SMOKE_CATALOG, SMOKE_GROUPS, smoke_variants
+from toolswap.recovery.size_runtime import EncodedDataset
+from toolswap.recovery.size_study import MIDPOINT_QUOTAS, select_midpoint
+from toolswap.recovery.smoke_cases import CORE_GROUPS, SMOKE_CATALOG, SMOKE_GROUPS, smoke_variants
 from toolswap.recovery.smoke_gate import (
     SmokeCandidate,
     SmokeShortfall,
@@ -100,6 +104,72 @@ def test_smoke_catalog_and_replayed_checkpoints(variants, reference_rows):
         assert tuple(row.target.action for row in rows) == group.actions
         counts[family] += sum(group.quotas)
     assert counts == FAMILY_COUNTS
+
+
+def test_pilot_completion_mask_preserves_the_prompt_target_and_eos(reference_rows):
+    _, (row, _) = reference_rows["train.read_timeout"]
+    tokenizer = _tokenizer()
+    encoded = tokenizer.encode(row)
+    tokens, start = EncodedDataset.process(encoded)
+    assert start == 1
+    assert tokens[:start] == [1]
+    assert bytes(tokens[start:-1]) == record_line(row.target).rstrip(b"\n")
+    assert tokens[-1] == tokenizer.identity.eos_token_id
+    assert tokenizer.measure(row) == encoded.counts
+    assert _tokenizer(row.input.task).encode(row) == "oversized"
+
+
+def test_midpoint_selects_whole_variants_in_pinned_pool_order(reference_rows):
+    smoke, core, lineage, variants = {}, {}, {}, []
+    expected_ids = set()
+    family_rows = Counter()
+    for group in CORE_GROUPS:
+        name = group.smoke.case.id
+        family, rows = reference_rows[name]
+        template = Reference(id=name, version=SCHEMA_VERSION)
+        for variant in range(group.target):
+            unit = stable_id("unit", variant, name)
+            source = "smoke" if variant < group.smoke.quotas[0] else "core"
+            if source == "core":
+                variants.append(
+                    PoolVariant(unit_id=unit, case_id=name, ordinal=variant, records=())
+                )
+            for ordinal, row in enumerate(rows):
+                request = row.input.model_copy(
+                    update={"task": f"{row.input.task} Variant {variant}."}
+                )
+                identifier = stable_id(
+                    "sft",
+                    0,
+                    SCHEMA_VERSION,
+                    request.model_dump(mode="json"),
+                    row.target.model_dump(mode="json"),
+                )
+                record = SFTRecord(record_id=identifier, input=request, target=row.target)
+                core[identifier] = record
+                lineage[identifier] = RecordEvidence.model_construct(
+                    source=source,
+                    unit_id=unit,
+                    ordinal=ordinal,
+                    template=template,
+                )
+                if source == "smoke":
+                    smoke[identifier] = record
+                if variant < MIDPOINT_QUOTAS[name]:
+                    expected_ids.add(identifier)
+                    family_rows[family] += 1
+    pool = CorePoolManifest.model_construct(variants=tuple(reversed(variants)))
+    selected = select_midpoint(smoke, core, lineage, pool)
+    assert set(selected) == expected_ids
+    assert smoke.keys() <= selected.keys() <= core.keys()
+    assert len(selected) == 1000 and list(selected) == sorted(selected)
+    assert family_rows == {
+        family: 250 for family in ("runtime", "contract", "observation", "write")
+    }
+    key = next(record for record in selected if record not in smoke)
+    lineage[key] = lineage[key].model_copy(update={"ordinal": 99})
+    with pytest.raises(ArtifactError, match="variant is incomplete"):
+        select_midpoint(smoke, core, lineage, pool)
 
 
 def _quota_candidates(reference_rows):

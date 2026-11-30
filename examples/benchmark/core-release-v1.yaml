@@ -1,0 +1,10 @@
+schema_version: 1.0.0
+profile: core
+base_release:
+  run_dir: artifacts/dataset-releases/dataset_release_5ffde2e2b60e4898c410499bdf095a4791d722736cadb05c7f66039eef4a51ef
+  manifest_hash: sha256:fc78727ba3e8925a88fa0b65aa96531fb772ed03a609fc712f4ac94bdd5d0b7c
+core_source:
+  kind: core
+  run_dir: artifacts/datasets/train/dataset_0d1d4f4da1c9259f529921d8d78750a4257ad353ee4deed6b03cd4f1d5bc6f9d
+  manifest_hash: sha256:ac4b4abc6e7729e15aafefd47988ffe9009bbc33a840d6c4cdcf7bcab2ce0d05
+  generation_revision: sha256:2f2f50d6e16a2ebc7b3c7fab8f2749b0b222216dcc3302d389f74390c50be331

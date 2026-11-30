@@ -1,0 +1,7 @@
+schema_version: 1.0.0
+catalog:
+  id: core_recovery
+  version: 1.0.0
+namespace: train
+seeds: [1]
+shard_count: 8

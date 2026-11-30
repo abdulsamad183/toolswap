@@ -24,6 +24,7 @@ from toolswap.contracts import (
 )
 from toolswap.determinism import canonical_json, content_hash, stable_id
 from toolswap.recovery.benchmark import Namespace, OracleProof
+from toolswap.recovery.core_pool import core_pool_artifacts
 from toolswap.recovery.coverage import fault_family
 from toolswap.recovery.evidence import record_line
 from toolswap.recovery.faults import ResolvedFault
@@ -43,6 +44,7 @@ from toolswap.recovery.labels import (
     select_label,
     verify_reference,
 )
+from toolswap.recovery.release_cases import EVAL_CATALOG, evaluation_variants
 from toolswap.recovery.scenarios import (
     AdmittedBenchmark,
     OracleRejected,
@@ -50,7 +52,15 @@ from toolswap.recovery.scenarios import (
     prepare_benchmark,
 )
 from toolswap.recovery.sft import SFTRecord, build_record
-from toolswap.recovery.smoke_cases import SMOKE_CATALOG, SmokeFamily, smoke_variants
+from toolswap.recovery.smoke_cases import (
+    CORE_CATALOG,
+    CORE_ROOT_SEED,
+    CORE_SHARDS,
+    SMOKE_CATALOG,
+    SmokeFamily,
+    core_variants,
+    smoke_variants,
+)
 from toolswap.recovery.smoke_gate import (
     TOKENIZER_DIRECTORY,
     SmokeCandidate,
@@ -77,7 +87,7 @@ class DatasetConfig(VersionedRecord):
 
     @model_validator(mode="after")
     def validate_config(self) -> Self:
-        if self.catalog not in (CATALOG, SMOKE_CATALOG):
+        if self.catalog not in (CATALOG, SMOKE_CATALOG, EVAL_CATALOG, CORE_CATALOG):
             raise ValueError("unknown dataset catalog revision")
         if not self.seeds or len(set(self.seeds)) != len(self.seeds):
             raise ValueError("dataset seeds must be nonempty and unique")
@@ -90,6 +100,21 @@ class DatasetConfig(VersionedRecord):
             or self.proposals_file
         ):
             raise ValueError("the smoke catalog uses one root seed, authored cases and proposals")
+        if self.catalog == EVAL_CATALOG and (
+            self.namespace != "heldout"
+            or len(self.seeds) != 1
+            or self.case_ids
+            or self.proposals_file
+        ):
+            raise ValueError("the release evaluation catalog uses one held-out root seed")
+        if self.catalog == CORE_CATALOG and (
+            self.namespace != "train"
+            or self.seeds != (CORE_ROOT_SEED,)
+            or self.shard_count != CORE_SHARDS
+            or self.case_ids
+            or self.proposals_file
+        ):
+            raise ValueError("the core catalog uses train, seed 1, eight shards and authored cases")
         return self
 
 
@@ -333,13 +358,25 @@ def _resolve_units(
     workspace: Path,
     fixtures: Path,
 ) -> tuple[tuple[Unit, ...], ContentHash]:
-    if config.catalog == SMOKE_CATALOG:
+    if config.catalog == EVAL_CATALOG:
+        return _ordered_units(
+            [
+                _prepare_unit(config, case, seed, (), fixtures, variant_ordinal=ordinal)
+                for case, ordinal, seed in evaluation_variants(config.seeds[0])
+            ]
+        )
+    if config.catalog in (SMOKE_CATALOG, CORE_CATALOG):
+        variants = (
+            core_variants(fixtures)
+            if config.catalog == CORE_CATALOG
+            else smoke_variants(fixtures, config.seeds[0])
+        )
         return _ordered_units(
             [
                 _prepare_unit(
                     config, item.case, item.seed, (), fixtures, variant_ordinal=item.ordinal
                 )
-                for item in smoke_variants(fixtures, config.seeds[0])
+                for item in variants
             ]
         )
     available = {case.id: case for case in LABEL_CASES if case.namespace == config.namespace}
@@ -469,6 +506,24 @@ def _merge(
     tokenizer: SmokeTokenizer | None = None,
     verify_only: bool = False,
 ) -> GenerationResult:
+    if config.catalog == CORE_CATALOG:
+        if tokenizer is None:
+            raise ArtifactError("core generation requires the pinned tokenizer")
+        resolved = _checked(root / "private" / "config" / "resolved.json").read_bytes()
+        core, files = core_pool_artifacts(results, work_hash, content_hash(resolved), tokenizer)
+        store = verify_artifacts if verify_only else publish_artifacts
+        store(
+            _checked(root / "private" / "lineage"),
+            {"records.jsonl": files["private/lineage/records.jsonl"]},
+        )
+        store(
+            _checked(root / "final"),
+            {
+                "manifest.json": files["final/manifest.json"],
+                "train.jsonl": files["final/train.jsonl"],
+            },
+        )
+        return GenerationResult(root, root / "final" / "manifest.json", core.record_count)
     rows, counts = _deduplicate(results)
     selection = None
     if tokenizer is not None:
@@ -508,6 +563,8 @@ def _merge(
         "rejections": {reason: count for reason, count in counts.items()},
         "checksums": {name: digest for name, digest in checksums.items()},
     }
+    if config.catalog == EVAL_CATALOG:
+        summary["root_seed"] = config.seeds[0]
     manifest_data = canonical_json(summary) + b"\n"
     if selection is not None:
         assert tokenizer is not None
@@ -566,7 +623,7 @@ def _resolved_config(config: DatasetConfig, units: tuple[Unit, ...]) -> dict[str
         "shard_count": config.shard_count,
         "units": [entry for entry in bindings],
     }
-    if config.catalog == SMOKE_CATALOG:
+    if config.catalog in (SMOKE_CATALOG, EVAL_CATALOG, CORE_CATALOG):
         resolved["root_seed"] = config.seeds[0]
     return {"resolved.json": canonical_json(resolved) + b"\n"}
 
@@ -609,7 +666,7 @@ def generate_dataset(
         raise InputError("dataset artifact directory must use a canonical workspace path")
     tokenizer = (
         load_smoke_tokenizer(tokenizer_dir or workspace / TOKENIZER_DIRECTORY)
-        if config.catalog == SMOKE_CATALOG
+        if config.catalog in (SMOKE_CATALOG, CORE_CATALOG)
         else None
     )
     units, work_hash = _resolve_units(config, workspace, fixtures)
@@ -657,13 +714,24 @@ def verify_smoke_dataset(run_dir: Path, fixtures: Path, tokenizer_dir: Path) -> 
     tokenizer = load_smoke_tokenizer(tokenizer_dir)
     if manifest.tokenizer != tokenizer.identity:
         raise ArtifactError("smoke manifest tokenizer differs from the pinned encoder")
+    results = read_dataset_evidence(root, fixtures, config, manifest.work_hash, manifest.unit_count)
+    return _merge(root, config, manifest.work_hash, results, tokenizer=tokenizer, verify_only=True)
+
+
+def read_dataset_evidence(
+    root: Path,
+    fixtures: Path,
+    config: DatasetConfig,
+    expected_work_hash: ContentHash,
+    unit_count: int,
+) -> tuple[UnitResult, ...]:
+    """Load prepared cases and verify the existing evidence without simulator writes."""
     units, work_hash = _resolve_units(config, root, fixtures)
-    if manifest.work_hash != work_hash or manifest.unit_count != len(units):
-        raise ArtifactError("smoke scenario references differ from the authored catalog")
+    if work_hash != expected_work_hash or unit_count != len(units):
+        raise ArtifactError("dataset scenario references differ from the authored catalog")
     verify_artifacts(_checked(root / "private" / "config"), _resolved_config(config, units))
-    results = tuple(
+    return tuple(
         result
         for index, partition in enumerate(_partition_units(units, config.shard_count))
         for result in _run_partition(root, fixtures, index, partition, required=True)
     )
-    return _merge(root, config, work_hash, results, tokenizer=tokenizer, verify_only=True)

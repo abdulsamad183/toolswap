@@ -185,6 +185,36 @@ TEMPLATES = index_templates(
             fault_spec("unavailable", "before_dispatch"),
             namespace="heldout",
         ),
+        template(
+            "validation_stock_timeout",
+            "validation_stock_read",
+            fault_spec("timeout", "before_dispatch"),
+            namespace="heldout",
+        ),
+        template(
+            "validation_required_status",
+            "validation_case_status_note",
+            fault_spec("require_field", "contract", step=1),
+            namespace="heldout",
+        ),
+        template(
+            "suspended_account_unavailable",
+            "evaluation_account_hold",
+            fault_spec("unavailable", "before_dispatch"),
+            namespace="heldout",
+        ),
+        template(
+            "delivery_status_stale",
+            "evaluation_delivery_status",
+            fault_spec("stale", "after_result", parameters={"field": "status", "value": "queued"}),
+            namespace="heldout",
+        ),
+        template(
+            "structured_note",
+            "evaluation_workshop_handoff",
+            fault_spec("change_type", "contract", step=1),
+            namespace="heldout",
+        ),
     )
 )
 

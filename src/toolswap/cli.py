@@ -11,8 +11,24 @@ from pydantic import ValidationError
 from toolswap.config import InputError, parse_yaml_record, resolve_config, validation_summary
 from toolswap.contracts import ToolContract
 from toolswap.determinism import canonical_json
+from toolswap.recovery.core_release import (
+    CoreReleaseConfig,
+    audit_core_dataset,
+    parse_release_config,
+    publish_core_release,
+    verify_dataset_release,
+)
 from toolswap.recovery.dataset import generate_dataset, verify_smoke_dataset
-from toolswap.recovery.evidence import verify_bundle
+from toolswap.recovery.dataset_audit import AuditFailure, Finding
+from toolswap.recovery.dataset_release import (
+    ReleaseBlocked,
+    audit_dataset,
+    publish_release,
+)
+from toolswap.recovery.dataset_review import ReviewLog
+from toolswap.recovery.evidence import record_line, verify_bundle
+from toolswap.recovery.phase3_gate import phase3_gate
+from toolswap.recovery.size_study import run_size_study
 from toolswap.recovery.smoke_gate import TOKENIZER_DIRECTORY, SmokeShortfall
 from toolswap.replay import ArtifactError
 from toolswap.scenario import FIXTURES, run_scenario
@@ -24,7 +40,7 @@ config_app = typer.Typer(help="Resolve run configuration.")
 contract_app = typer.Typer(help="Validate versioned tool contracts.")
 scenario_app = typer.Typer(help="Run a local mock scenario.")
 trace_app = typer.Typer(help="Inspect local recovery evidence.")
-dataset_app = typer.Typer(help="Generate verified synthetic recovery records.")
+dataset_app = typer.Typer(help="Generate, audit, and release synthetic recovery records.")
 app.add_typer(config_app, name="config")
 app.add_typer(contract_app, name="contract")
 app.add_typer(scenario_app, name="scenario")
@@ -162,6 +178,142 @@ def dataset_verify_smoke(
     except (InputError, ValidationError, OSError) as exc:
         raise _failure(exc) from None
     typer.echo(f"Integrity: PASS\nRecords: {result.record_count}")
+
+
+@dataset_app.command("audit")
+def dataset_audit(
+    manifest: Annotated[Path, typer.Option("--manifest")],
+    review_queue: Annotated[bool, typer.Option("--review-queue")] = False,
+    tokenizer_dir: Annotated[Path | None, typer.Option("--tokenizer-dir")] = None,
+) -> None:
+    """Audit pinned evidence offline and optionally include the human review queue."""
+    try:
+        config = parse_release_config(manifest)
+        workspace = Path.cwd().resolve()
+        candidate = (
+            audit_core_dataset(config, workspace, FIXTURES, tokenizer_dir=tokenizer_dir)
+            if isinstance(config, CoreReleaseConfig)
+            else audit_dataset(config, workspace, FIXTURES)
+        )
+        record = (
+            candidate.reviews()
+            if review_queue and not candidate.report.findings
+            else candidate.report
+        )
+    except AuditFailure as exc:
+        raise _release_failure((exc.finding,), 3) from None
+    except ReleaseBlocked as exc:
+        raise _release_failure(exc.findings, 1) from None
+    except (InputError, ValidationError, OSError) as exc:
+        raise _failure(exc) from None
+    typer.echo(record_line(record).decode(), nl=False)
+    if candidate.report.findings:
+        raise typer.Exit(3 if candidate.report.evidence_findings else 1)
+
+
+def _release_failure(findings: tuple[Finding, ...], code: int) -> typer.Exit:
+    typer.echo(
+        canonical_json(
+            {"findings": [finding.model_dump(mode="json") for finding in findings]}
+        ).decode()
+    )
+    return typer.Exit(code)
+
+
+@dataset_app.command("release")
+def dataset_release(
+    manifest: Annotated[Path, typer.Option("--manifest")],
+    review_log: Annotated[Path, typer.Option("--review-log")],
+    tokenizer_dir: Annotated[Path | None, typer.Option("--tokenizer-dir")] = None,
+) -> None:
+    """Publish a versioned local release after evidence and reviews pass."""
+    workspace = Path.cwd().resolve()
+    try:
+        config = parse_release_config(manifest)
+        reviews = ReviewLog.model_validate_json(review_log.read_bytes())
+        folder, published = (
+            publish_core_release(config, reviews, workspace, FIXTURES, tokenizer_dir=tokenizer_dir)
+            if isinstance(config, CoreReleaseConfig)
+            else publish_release(config, reviews, workspace, FIXTURES)
+        )
+    except AuditFailure as exc:
+        raise _release_failure((exc.finding,), 3) from None
+    except ReleaseBlocked as exc:
+        raise _release_failure(exc.findings, 1) from None
+    except (InputError, ValidationError, OSError) as exc:
+        raise _failure(exc) from None
+    typer.echo(f"Release: {folder.relative_to(workspace)}")
+    typer.echo(f"Split content hash: {published.split_content_hash}")
+
+
+@dataset_app.command("verify-release")
+def dataset_verify_release(
+    run_dir: Annotated[Path, typer.Option("--run-dir")],
+    tokenizer_dir: Annotated[Path | None, typer.Option("--tokenizer-dir")] = None,
+) -> None:
+    """Verify the file inventory, split assignments, and sealed lineage offline."""
+    try:
+        validated = verify_dataset_release(
+            run_dir, Path.cwd(), FIXTURES, tokenizer_dir=tokenizer_dir
+        )
+    except AuditFailure as exc:
+        raise _release_failure((exc.finding,), 3) from None
+    except ReleaseBlocked as exc:
+        raise _release_failure(exc.findings, 3) from None
+    except (InputError, ValidationError, OSError) as exc:
+        raise _failure(exc) from None
+    typer.echo(f"Integrity: PASS\nRelease: {validated.release_id}")
+    typer.echo(f"Split content hash: {validated.split_content_hash}")
+
+
+@dataset_app.command("compare-sizes")
+def dataset_compare_sizes(
+    manifest: Annotated[Path, typer.Option("--manifest")],
+    verify_only: Annotated[bool, typer.Option("--verify-only")] = False,
+) -> None:
+    """Train and validate three dataset sizes or verify their sealed comparison."""
+    workspace = Path.cwd().resolve()
+    try:
+        directory, decision = run_size_study(manifest, workspace, FIXTURES, verify_only=verify_only)
+    except AuditFailure as exc:
+        raise _release_failure((exc.finding,), 3) from None
+    except ReleaseBlocked as exc:
+        raise _release_failure(exc.findings, 1) from None
+    except ArtifactError as exc:
+        typer.echo(f"Size study error: {exc}", err=True)
+        raise typer.Exit(3) from None
+    except (InputError, ValidationError, OSError) as exc:
+        raise _failure(exc) from None
+    typer.echo(f"Study: {directory.relative_to(workspace)}")
+    typer.echo(f"Decision: {decision.verdict}")
+
+
+@dataset_app.command("phase3-gate")
+def dataset_phase3_gate(
+    manifest: Annotated[Path, typer.Option("--manifest")],
+    verify_only: Annotated[bool, typer.Option("--verify-only")] = False,
+) -> None:
+    """Seal or verify the Step 3 dataset handoff."""
+    workspace = Path.cwd().resolve()
+    try:
+        directory, report = phase3_gate(manifest, workspace, FIXTURES, verify_only=verify_only)
+    except AuditFailure as exc:
+        raise _release_failure((exc.finding,), 3) from None
+    except ReleaseBlocked as exc:
+        raise _release_failure(exc.findings, 1) from None
+    except SmokeShortfall as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from None
+    except ArtifactError as exc:
+        typer.echo(f"Phase 3 evidence error: {exc}", err=True)
+        raise typer.Exit(3) from None
+    except (InputError, ValidationError, OSError) as exc:
+        raise _failure(exc) from None
+    typer.echo(f"Phase 3 gate: {directory.relative_to(workspace)}")
+    typer.echo(
+        f"Verified coverage: {len(report.fault_families)} families, "
+        f"{len(report.recovery_actions)} actions"
+    )
 
 
 def main() -> None:

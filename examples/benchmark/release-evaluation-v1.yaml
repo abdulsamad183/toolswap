@@ -1,0 +1,7 @@
+schema_version: 1.0.0
+catalog:
+  id: smoke_release_evaluation
+  version: 1.0.0
+namespace: heldout
+seeds: [0]
+shard_count: 2

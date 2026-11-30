@@ -65,7 +65,7 @@ This job exercises the eight required fault fixtures and four hard negatives at 
 
 Open `final/train.jsonl` under the printed artifact directory. Each row contains a version, a content-derived record ID, the exact public policy input, and one executable target. For the transient read timeout, the private label contains both verified options and the exported row uses the reference retry. The run bundles, candidate outcomes, and record lineage are under `private/`.
 
-Run the same command again to resume. A manifest can set `shard_count` and pass a zero-based `--shard` to process one partition. The last completed shard publishes the final manifest and checksums. The manifest can also select `case_ids` and `seeds`, or use `namespace: heldout` to generate the held-out catalog in a separate job. Cross-split leakage auditing is a later release gate.
+Run the same command again to resume. A manifest can set `shard_count` and pass a zero-based `--shard` to process one partition. The last completed shard publishes the final manifest and checksums. The manifest can also select `case_ids` and `seeds`, or use `namespace: heldout` to generate the held-out catalog in a separate job. Release assignments follow the split policy below.
 
 An optional workspace-relative `proposals_file` supplies versioned, precomputed candidates. Each entry under `checkpoints` provides `case_id`, `seed`, zero-based `ordinal`, `request_hash`, and a list of JSON proposal strings in `proposals`. The request hash is recorded in the corresponding private label. The generator evaluates at most eight distinct candidates at each checkpoint.
 
@@ -83,3 +83,113 @@ Set `RUN_DIR` to the path on the generator's `Artifacts` line. Both commands acc
 The versioned catalog resolves 278 distinct mock scenarios from seed 0. It selects 80 rows from each of the runtime, contract, observation, and write families, plus ten for each of the four hard-negative types. Each exported action comes from an executable label. Alternate accepted decisions are recorded in private lineage.
 
 The final `train.jsonl` contains 360 rows and `manifest.json` records the quota counts, tokenizer lengths, and file checksums. Generation publishes these files only when every quota is met and the selected records pass the 2,048-token limit without truncation. The offline verifier reconstructs the final files from the sealed clean and recovery evidence, checks the authored tool references, and recomputes the tokenizer results.
+
+## Audit and release the smoke dataset
+
+Generate the original smoke job and the supplemental evaluation job in the same workspace.
+The release example pins both final manifests by SHA-256.
+
+```sh
+uv run --locked toolswap dataset generate --manifest examples/benchmark/release-evaluation-v1.yaml
+uv run --locked toolswap dataset audit --manifest examples/benchmark/release-v1.yaml > audit-report.json
+uv run --locked toolswap dataset audit --manifest examples/benchmark/release-v1.yaml --review-queue > review-bundle.json
+```
+
+Audit reads the sealed checkpoints and independently checks each exported input, target, and
+replay. The split policy assigns whole variants, checks exact and normalized request matches,
+and flags similar tasks with the same tool and observation context. The expected counts before
+review are 320 training, 24 validation, 16 sealed test, 12 schema shift, and 40 hard negatives.
+
+The review bundle contains evidence packets and a `review_log` object. Save that object as
+`review-log.json`. For every packet, fill in the corresponding entry with a reviewer alias,
+a reason, and a verdict of `approve`, `exclude`, or `disagreement`. Each entry refers to the
+hash of its packet. Send adjusted evidence through audit again. A disagreement excludes all
+checkpoints from the variant.
+
+```sh
+uv run --locked toolswap dataset release --manifest examples/benchmark/release-v1.yaml --review-log review-log.json
+uv run --locked toolswap dataset verify-release --run-dir "$RELEASE_DIR"
+```
+
+Set `RELEASE_DIR` to the directory printed by `release`. The package contains a dataset card,
+an explicit training file list, a separate evaluator directory, and a private lineage index.
+Keep the sealed source job directories available at the paths recorded in the release config
+so that verification can recheck the original evidence. Use `split_content_hash` to compare
+the five data files across environments. The bundle identity also binds the review log,
+provenance, and environment metadata.
+
+## Generate and review the core dataset
+
+Use the same pinned Qwen tokenizer and keep the verified smoke release and its
+source jobs available. The core generation manifest pins seed 1 and eight shards.
+
+```sh
+uv run --locked --extra mlx toolswap dataset generate --manifest examples/benchmark/core-v1.yaml
+uv run --locked --extra mlx toolswap dataset audit --manifest examples/benchmark/core-release-v1.yaml --review-queue > core-review-bundle.json
+```
+
+Use `--shard 0` through `--shard 7` on `generate` to run one shard, or rerun the
+same command to resume. The release config pins the final core generation
+manifest and the approved smoke release. Compare their SHA-256 digests before
+using a different generation run or smoke release. Pass `--tokenizer-dir` when
+the pinned tokenizer is stored outside the default feasibility path.
+
+The audit retains all 320 smoke training rows and selects whole variants in
+ordinal order to add 1,680 rows. The 92 validation and sealed evaluation records
+are copied from the smoke release. The report includes per-template quotas,
+candidate dispositions, leakage and privacy checks, and tokenizer lengths.
+
+Save `review_log` from the new bundle as `core-review-log.json`. The bundle
+includes verified approvals carried forward from matching earlier evidence.
+Review each pending packet and fill in its verdict, reviewer alias, and reason.
+Keep its `unit_id` and `evidence_hash` intact.
+
+If a reviewer excludes a new variant or leaves a disagreement unresolved,
+preserve that review log. In the release config, append a `review_rounds` entry
+with the workspace-relative `path` to the log and its `review_hash`. The hash is
+the SHA-256 of the canonical `record_line(ReviewLog.model_validate_json(...))`,
+including its trailing newline. Rerun audit to promote the next eligible variant
+in that template and collect any new approvals. Each round retains matching
+approvals and reports any quota shortfall.
+
+```sh
+uv run --locked --extra mlx toolswap dataset release --manifest examples/benchmark/core-release-v1.yaml --review-log core-review-log.json
+uv run --locked --extra mlx toolswap dataset verify-release --run-dir "$RELEASE_DIR"
+```
+
+Set `RELEASE_DIR` to the path printed on publication. Offline verification checks
+the file inventory, frozen evaluation checksums, review history, and lineage to
+both source jobs. The manifest records coverage and tokenizer statistics.
+
+## Compare dataset sizes and freeze the Step 3 evidence
+
+Run the sizing pilot with the prepared Qwen3-4B model on Apple Silicon.
+
+```sh
+uv run --locked --extra mlx toolswap dataset compare-sizes --manifest examples/benchmark/size-study-v1.yaml
+uv run --locked --extra mlx toolswap dataset compare-sizes --manifest examples/benchmark/size-study-v1.yaml --verify-only
+```
+
+The study compares 320, 1,000, and 2,000 training rows. Each adapter starts from
+the pinned base and trains for one epoch with seed 0 and completion-only loss.
+The midpoint contains every smoke training row and complete released variants,
+ordered by their core pool ordinals within each template. Each inference worker
+receives live policy input for the same ten validation variants. The sealed
+test, schema-shift, and hard-negative files are reserved for final evaluation.
+
+Rerun the first command to reuse verified fits and validation episodes. An
+interrupted fit starts its epoch again. The study's `report/decision.json` binds
+all 30 traces, training inputs, adapter checksums, and paired results. A study
+that recommends keeping 2,000 rows can pass verification. The report records
+the reasons and the extra training compute used at each size.
+
+```sh
+uv run --locked --extra mlx toolswap dataset phase3-gate --manifest examples/benchmark/phase3-gate-v1.yaml
+uv run --locked --extra mlx toolswap dataset phase3-gate --manifest examples/benchmark/phase3-gate-v1.yaml --verify-only
+```
+
+The gate verifies the completed study, the original smoke job, and both releases.
+Its manifest records the coverage replays, evidence-bound review decisions,
+versioned recipes and contracts, and split checksums. Use its explicit training
+and validation file lists for the next phase. Verification reads sealed traces
+and tokenizer assets without running model inference or opening SQLite.

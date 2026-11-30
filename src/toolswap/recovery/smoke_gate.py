@@ -21,6 +21,7 @@ from toolswap.contracts import (
     VersionedRecord,
 )
 from toolswap.determinism import canonical_json, content_hash
+from toolswap.recovery.records import FaultPolicyInput
 from toolswap.recovery.sft import SFTRecord
 from toolswap.recovery.smoke_cases import (
     SMOKE_CATALOG,
@@ -91,26 +92,40 @@ class TokenCounts:
 type TokenRejection = Literal["empty_encoding", "oversized", "target_round_trip"]
 
 
+def recovery_prompt_tokens(engine: Tokenizer, request: FaultPolicyInput) -> list[int]:
+    return engine.apply_chat_template(
+        [
+            {"role": "system", "content": _SYSTEM},
+            {"role": "user", "content": canonical_json(request.model_dump(mode="json")).decode()},
+        ],
+        tokenize=True,
+        return_dict=False,
+        add_generation_prompt=True,
+        enable_thinking=False,
+    )
+
+
+@dataclass(frozen=True)
+class EncodedRecovery:
+    tokens: list[int]
+    counts: TokenCounts
+
+    def __len__(self) -> int:
+        return len(self.tokens)
+
+
 @dataclass(frozen=True)
 class SmokeTokenizer:
     engine: Tokenizer
     identity: TokenizerIdentity
 
     def measure(self, row: SFTRecord) -> TokenCounts | TokenRejection:
+        encoded = self.encode(row)
+        return encoded.counts if isinstance(encoded, EncodedRecovery) else encoded
+
+    def encode(self, row: SFTRecord) -> EncodedRecovery | TokenRejection:
         target = canonical_json(row.target.model_dump(mode="json")).decode()
-        prompt = self.engine.apply_chat_template(
-            [
-                {"role": "system", "content": _SYSTEM},
-                {
-                    "role": "user",
-                    "content": canonical_json(row.input.model_dump(mode="json")).decode(),
-                },
-            ],
-            tokenize=True,
-            return_dict=False,
-            add_generation_prompt=True,
-            enable_thinking=False,
-        )
+        prompt = recovery_prompt_tokens(self.engine, row.input)
         completion = self.engine.encode(target, add_special_tokens=False)
         if not prompt or not completion:
             return "empty_encoding"
@@ -124,7 +139,7 @@ class SmokeTokenizer:
             != target
         ):
             return "target_round_trip"
-        return counts
+        return EncodedRecovery([*prompt, *completion, self.identity.eos_token_id], counts)
 
 
 def load_smoke_tokenizer(folder: Path) -> SmokeTokenizer:

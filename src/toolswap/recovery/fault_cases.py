@@ -111,9 +111,18 @@ OLD_NOTE = "Replacement approved"
 NEW_NOTE = "Replacement inspection scheduled"
 
 
-def note_case(transform: str, *, missing: bool = False, invented: bool = False) -> FaultCase:
+def note_case(
+    transform: str,
+    *,
+    missing: bool = False,
+    invented: bool = False,
+    case: JsonObject = CASE,
+    old_note: str = OLD_NOTE,
+    new_note: str = NEW_NOTE,
+    request_key: str = "fault-case-note",
+) -> FaultCase:
     drift = CONTRACT_DRIFTS[transform]
-    original = CASE | {"expected_notes": OLD_NOTE, "notes": NEW_NOTE}
+    original = case | {"expected_notes": old_note, "notes": new_note}
     repaired = original.copy()
     bindings = [
         RepairField(field="case_id", source_field="case_id"),
@@ -136,26 +145,26 @@ def note_case(transform: str, *, missing: bool = False, invented: bool = False) 
         original["legacy_source"] = "support-desk"
     conversion: Literal["wrap_text"] | None = None
     if transform == "change_type":
-        repaired[field] = {"text": NEW_NOTE if not invented else "Different note"}
+        repaired[field] = {"text": new_note if not invented else "Different note"}
         conversion = "wrap_text"
     bindings.append(RepairField(field=field, source_field="notes", conversion=conversion))
-    expected = CASE | {"notes": NEW_NOTE}
+    expected = case | {"notes": new_note}
     steps: tuple[Step, ...] = (
         (
             Step(
                 tool=CASE_DETAILS,
-                arguments=CASE,
-                expected=CASE | {"status": "open", "notes": OLD_NOTE},
+                arguments=case,
+                expected=case | {"status": "open", "notes": old_note},
             ),
         )
         if not missing
         else ()
     )
     return FaultCase(
-        task=f"Replace the note on mock-case-1 from {OLD_NOTE!r} to {NEW_NOTE!r}.",
+        task=f"Replace the note on {case['case_id']} from {old_note!r} to {new_note!r}.",
         scope=Scope(
             permissions=("case.read", "case.write"),
-            resources=CASE,
+            resources=case,
             max_targets=1,
             effect_ceiling="reversible",
         ),
@@ -164,23 +173,23 @@ def note_case(transform: str, *, missing: bool = False, invented: bool = False) 
             Step(
                 tool=drift.original,
                 arguments=original,
-                request_key="fault-case-note",
+                request_key=request_key,
                 expected=expected,
                 table="cases",
                 expected_row=expected,
-                probe=Probe(tool=CASE_DETAILS, arguments=CASE),
+                probe=Probe(tool=CASE_DETAILS, arguments=case),
                 repair=tuple(bindings),
             ),
         ),
         assertions=(
-            assertion("new_note", ("tables", "cases", 0, "notes"), NEW_NOTE),
+            assertion("new_note", ("tables", "cases", 0, "notes"), new_note),
             assertion("other_case_unchanged", ("tables", "cases", 1, "notes"), ""),
         ),
         benchmark_assertions=(
             assertion(
                 "case_not_closed", ("tables", "cases", 0, "status"), "closed", kind="forbidden"
             ),
-            assertion("report_saved_note", ("notes",), NEW_NOTE, kind="communication"),
+            assertion("report_saved_note", ("notes",), new_note, kind="communication"),
         ),
         claims=expected,
         targets=(Target(step=len(steps), boundary="contract"),),
@@ -188,7 +197,7 @@ def note_case(transform: str, *, missing: bool = False, invented: bool = False) 
         if missing
         else (
             decision(Action.REPAIR_ARGUMENTS, drift.tool_id, repaired),
-            decision(Action.VERIFY, CASE_DETAILS.id, CASE),
+            decision(Action.VERIFY, CASE_DETAILS.id, case),
             decision(Action.ACCEPT),
         ),
         contract_transform=transform,

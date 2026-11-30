@@ -55,7 +55,7 @@ def scoped_path(root: Path, value: str) -> tuple[str, Path]:
     return path.as_posix(), resolved
 
 
-def parse_yaml_record[Record: VersionedRecord](path: Path, model: type[Record]) -> Record:
+def read_authoring_json(path: Path) -> bytes:
     with path.open("rb") as source:
         raw = source.read(MAX_AUTHORING_BYTES + 1)
     if len(raw) > MAX_AUTHORING_BYTES:
@@ -75,10 +75,13 @@ def parse_yaml_record[Record: VersionedRecord](path: Path, model: type[Record]) 
     if "schema_version" in data and data["schema_version"] != SCHEMA_VERSION:
         raise InputError(f"unsupported schema_version; expected {SCHEMA_VERSION}")
     try:
-        encoded = canonical_json(data)
+        return canonical_json(data)
     except (TypeError, ValueError, RecursionError) as exc:
         raise InputError("YAML values must be representable as JSON") from exc
-    return model.model_validate_json(encoded)
+
+
+def parse_yaml_record[Record: VersionedRecord](path: Path, model: type[Record]) -> Record:
+    return model.model_validate_json(read_authoring_json(path))
 
 
 def resolve_config(path: Path, root: Path) -> ResolvedRunManifest:
