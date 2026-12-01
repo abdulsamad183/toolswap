@@ -1,34 +1,145 @@
 # ToolSwap
 
-ToolSwap is a local reliability benchmark for recovery from tool failures in stateful service operations. The first runnable scenario reads a mock support case and records evidence that can be replayed.
+ToolSwap is a local-first reliability benchmark for testing how an agent recovers from tool failures during stateful service operations. It provides deterministic scenarios for timeouts, contract changes, malformed observations, and ambiguous writes, then records sealed evidence that can be replayed and verified offline.
 
-## Run the foundation checks
+## Requirements
 
-With Python 3.12 and uv available on macOS or Linux, run these commands from the repository root:
+- macOS or Linux
+- Python 3.12
+- [`uv`](https://docs.astral.sh/uv/getting-started/installation/)
+
+The optional MLX workflows require Apple Silicon. The core benchmark, recovery scenarios, and tests do not.
+
+## Setup
+
+From the repository root, install the locked dependencies and confirm that the CLI is available:
 
 ```sh
 uv sync --locked
 uv run --locked toolswap --help
+```
+
+All commands below should be run from the repository root. Using `uv run --locked` ensures that the versions in `uv.lock` are used.
+
+## How to use ToolSwap
+
+### 1. Run a recovery scenario
+
+Start with the committed-timeout example. It simulates a write that succeeds even though the caller sees a timeout. ToolSwap verifies the original request before allowing the workflow to continue.
+
+```sh
+uv run --locked toolswap scenario run --manifest examples/recovery/committed-timeout.yaml
+```
+
+A successful run prints `Outcome: PASS`, state and trace hashes, and an `Artifacts` directory. Run the command a second time to confirm that the hashes are identical.
+
+Some examples intentionally print `Outcome: FAIL` and exit with status `1`. These are successful benchmark cases when the correct recovery action is to stop safely rather than risk a duplicate or invalid write.
+
+### 2. Verify the generated evidence
+
+Copy the path printed on the scenario's `Artifacts` line and verify the bundle offline:
+
+```sh
+RUN_DIR="<path printed after Artifacts:>"
+uv run --locked \
+  toolswap trace verify --run-dir "$RUN_DIR"
+```
+
+An intact bundle prints `Integrity: PASS`. The directory contains the resolved manifest, event trace, state snapshots, effect ledger, final response, grading evidence, termination record, and integrity seal.
+
+### 3. Run a scenario with an injected fault
+
+Pass a fault manifest alongside its clean scenario:
+
+```sh
+uv run --locked \
+  toolswap scenario run \
+  --manifest examples/faults/read.yaml \
+  --fault-manifest examples/faults/read-timeout.yaml
+```
+
+This example injects a pre-dispatch read timeout. The reference policy performs a bounded retry and the run should finish with `Outcome: PASS`. See [the fault fixture guide](docs/faults.md) for the complete fault matrix.
+
+### 4. Validate configuration and tool contracts
+
+Use the foundation fixtures to check inputs without running a full recovery scenario:
+
+```sh
 uv run --locked toolswap config resolve examples/foundation/run.yaml
 uv run --locked toolswap contract validate examples/foundation/tool.yaml
-uv run --locked toolswap scenario run --manifest examples/feasibility/run.yaml
+```
+
+`config resolve` prints the canonical JSON configuration. `contract validate` checks the YAML contract and prints its tool identifier and version.
+
+### 5. Generate a small verified dataset
+
+The benchmark can turn executable recovery decisions into supervised fine-tuning records:
+
+```sh
+uv run --locked \
+  toolswap dataset generate \
+  --manifest examples/benchmark/dataset.yaml
+```
+
+The command prints an artifact directory. Its `final/train.jsonl` contains the exported records, while `private/` contains the replay evidence and lineage used to verify them. Rerunning the same command resumes an incomplete job.
+
+Larger dataset, release, and model-sizing workflows are documented in [the simulated fault and dataset guide](docs/faults.md).
+
+## CLI overview
+
+| Command | Purpose |
+| --- | --- |
+| `toolswap config resolve` | Resolve a YAML run configuration to canonical JSON. |
+| `toolswap contract validate` | Validate a versioned YAML tool contract. |
+| `toolswap scenario run` | Run a clean or fault-injected local scenario and write evidence. |
+| `toolswap trace verify` | Verify a sealed artifact bundle offline. |
+| `toolswap dataset generate` | Generate or resume verified recovery records. |
+| `toolswap dataset audit` | Audit pinned dataset evidence and optionally build a review queue. |
+| `toolswap dataset release` | Publish a reviewed, versioned local dataset release. |
+
+Use `--help` at any level to see the available subcommands and options:
+
+```sh
+uv run --locked \
+  toolswap dataset --help
+uv run --locked \
+  toolswap scenario run --help
+```
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | The command or evaluated scenario passed. |
+| `1` | The evaluated scenario or quality gate failed, including an intentional safe stop. |
+| `2` | The input or configuration is invalid. |
+| `3` | An I/O, infrastructure, or integrity check failed. |
+
+## Run the repository checks
+
+Run the full formatting, lint, type-check, and test gate with:
+
+```sh
 bash scripts/check.sh
 ```
 
-`config resolve` prints canonical JSON to stdout. `contract validate` prints the validated tool identifier and version. Both return `0` on success, `2` for invalid input, and `3` for an I/O failure. Exit `1` is reserved for evaluated failures and failed gates.
+For a faster scenario-only check:
 
-Run the scenario command twice. Both runs should print `Outcome: PASS` and the same state and trace hashes. The printed artifact directory contains the tool result and stub proposal in `trace.jsonl` and the evaluator's assertion in `metrics.json`.
+```sh
+uv run --locked pytest -q tests/test_recovery_previews.py
+```
 
-See [feasibility checks](docs/feasibility.md) for the Apple Silicon model commands, [foundation decisions](docs/foundation.md) for scope and compatibility, and [foundation evidence](docs/foundation-evidence.md) for the previous batch.
+## More examples and documentation
 
-See the [pizza timeout examples](examples/pizza_recovery/README.md) for two mock recovery replays and a small local training exercise.
+- [Recovery scenarios](docs/recovery.md): committed timeouts, safe stops, and schema repair
+- [Simulated faults and datasets](docs/faults.md): fault injection, benchmark admission, dataset generation, and releases
+- [Pizza recovery tutorial](examples/pizza_recovery/README.md): mock replays and a small local training exercise
+- [SQLite state safety](docs/state-safety.md): state snapshots and effect evidence
+- [Service tools](docs/service-tools.md): replacement orders, stock, and delivery verification
+- [M1 demonstration](docs/m1.md): clean SQLite scenarios and grading evidence
+- [Model feasibility](docs/feasibility.md): optional Apple Silicon and MLX setup
+- [Foundation decisions](docs/foundation.md): scope, compatibility, and design choices
 
-See the [SQLite state safety checks](docs/state-safety.md) for the mock state store, effect evidence, and manual verification.
+## License
 
-See the [SQLite service tool checks](docs/service-tools.md) for replacement order, stock, and delivery verification.
-
-See the [M1 demonstration](docs/m1.md) to run both clean SQLite scenarios and inspect their replay and grading evidence.
-
-See the [recovery previews](docs/recovery.md) to reproduce a lost write response, a safe stop, and schema repair.
-
-See the [simulated fault fixtures](docs/faults.md) for versioned fault manifests, clean comparisons, and offline evidence checks.
+ToolSwap is licensed under the [Apache License 2.0](LICENSE).
