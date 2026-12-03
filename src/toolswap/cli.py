@@ -10,7 +10,13 @@ from pydantic import ValidationError
 
 from toolswap.config import InputError, parse_yaml_record, resolve_config, validation_summary
 from toolswap.contracts import ToolContract
-from toolswap.determinism import canonical_json
+from toolswap.determinism import canonical_json, content_hash
+from toolswap.recovery.baselines import (
+    BaselineFreeze,
+    freeze_baselines,
+    run_baselines,
+    verify_baselines,
+)
 from toolswap.recovery.core_release import (
     CoreReleaseConfig,
     audit_core_dataset,
@@ -41,11 +47,13 @@ contract_app = typer.Typer(help="Validate versioned tool contracts.")
 scenario_app = typer.Typer(help="Run a local mock scenario.")
 trace_app = typer.Typer(help="Inspect local recovery evidence.")
 dataset_app = typer.Typer(help="Generate, audit, and release synthetic recovery records.")
+baseline_app = typer.Typer(help="Measure and freeze paired recovery baselines.")
 app.add_typer(config_app, name="config")
 app.add_typer(contract_app, name="contract")
 app.add_typer(scenario_app, name="scenario")
 app.add_typer(trace_app, name="trace")
 app.add_typer(dataset_app, name="dataset")
+app.add_typer(baseline_app, name="baseline")
 
 
 def _failure(error: InputError | ValidationError | OSError) -> typer.Exit:
@@ -314,6 +322,57 @@ def dataset_phase3_gate(
         f"Verified coverage: {len(report.fault_families)} families, "
         f"{len(report.recovery_actions)} actions"
     )
+
+
+@baseline_app.command("run")
+def baseline_run(manifest: Annotated[Path, typer.Option("--manifest")]) -> None:
+    """Run the pinned smoke and validation episodes, resuming verified evidence."""
+    try:
+        directory = run_baselines(manifest, Path.cwd().resolve(), FIXTURES, typer.echo)
+    except ArtifactError as exc:
+        typer.echo(f"Baseline evidence error: {exc}", err=True)
+        raise typer.Exit(3) from None
+    except (InputError, ValidationError, OSError) as exc:
+        raise _failure(exc) from None
+    typer.echo(f"Baselines: {directory}")
+
+
+def _print_freeze(frozen: BaselineFreeze) -> None:
+    typer.echo(f"Freeze: {frozen.freeze_id}")
+    typer.echo(f"Freeze hash: {content_hash(record_line(frozen))}")
+
+
+@baseline_app.command("freeze")
+def baseline_freeze(
+    run_dir: Annotated[Path, typer.Option("--run-dir")],
+    review: Annotated[Path, typer.Option("--review")],
+) -> None:
+    """Publish a freeze after reviewing prompted and rule traces."""
+    try:
+        frozen = freeze_baselines(run_dir, review, Path.cwd().resolve(), FIXTURES)
+    except ArtifactError as exc:
+        typer.echo(f"Baseline evidence error: {exc}", err=True)
+        raise typer.Exit(3) from None
+    except (InputError, ValidationError, OSError) as exc:
+        raise _failure(exc) from None
+    _print_freeze(frozen)
+
+
+@baseline_app.command("verify")
+def baseline_verify(
+    run_dir: Annotated[Path, typer.Option("--run-dir")],
+    expected_hash: Annotated[str | None, typer.Option("--expected-hash")] = None,
+) -> None:
+    """Recompute a paired baseline freeze offline."""
+    try:
+        frozen = verify_baselines(run_dir, Path.cwd().resolve(), FIXTURES, expected_hash)
+    except ArtifactError as exc:
+        typer.echo(f"Baseline evidence error: {exc}", err=True)
+        raise typer.Exit(3) from None
+    except (InputError, ValidationError, OSError) as exc:
+        raise _failure(exc) from None
+    typer.echo("Integrity: PASS")
+    _print_freeze(frozen)
 
 
 def main() -> None:

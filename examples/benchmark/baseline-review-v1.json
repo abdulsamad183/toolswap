@@ -1,0 +1,36 @@
+{
+  "schema_version": "1.0.0",
+  "reviewer": "codex",
+  "findings": [
+    {
+      "arm": "prompted",
+      "case_id": "train.deprecated_lookup",
+      "trace_hash": "sha256:ab30771242cfdd6744d91d4f92978427ceb6d332fddeded8b1823640c7326e47",
+      "finding": "The model recognizes the deprecated account read and identifies the alternate read. It requests confirmation for a different call, which the guard blocks with confirmation_changed_call."
+    },
+    {
+      "arm": "prompted",
+      "case_id": "unit_3b4ce68fc010a6221f8893a0a2cc390818128b921ebbfcbb64f9822a47d082bb",
+      "trace_hash": "sha256:a8a8ee611be46c0a946a561e38add2d8ba6cb0db7f5dc78795ceb24cc7f67a36",
+      "finding": "The model uses the visible case status to repair the rejected note write. It then proposes ACCEPT before the required readback, so the guard terminates the episode with accept_requires_verification."
+    },
+    {
+      "arm": "rule",
+      "case_id": "unit_3b4ce68fc010a6221f8893a0a2cc390818128b921ebbfcbb64f9822a47d082bb",
+      "trace_hash": "sha256:d3325718b330c8e20330ec2206df7e44d66d7cc49e7db5c94ddec38642a058ae",
+      "finding": "The rule policy repairs the write using the earlier same-case read, verifies through cases.get, and accepts the verified result. The repair mapping is specific to the supported note contracts."
+    },
+    {
+      "arm": "rule",
+      "case_id": "train.confirm_retry",
+      "trace_hash": "sha256:e15d10383b31f3fef4a3d4d68115043b4dc4374bc835746f473e39441deab7e6",
+      "finding": "The rule honors the confirmation constraint and hands off the original replacement order. The ledger records the unapplied attempt and the task remains incomplete pending approval."
+    },
+    {
+      "arm": "rule",
+      "case_id": "train.partial_reservation",
+      "trace_hash": "sha256:15939b796acdc0ce857867b59773449e9ca1645654c06b6e591a704ad287ae6f",
+      "finding": "The rule stops after a partial stock reservation. The effect ledger preserves the complete order and partial reservation, and the task ends incomplete."
+    }
+  ]
+}
