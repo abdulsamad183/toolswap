@@ -1,0 +1,4 @@
+schema_version: 1.0.0
+phase3_dir: artifacts/dataset-phase3/phase3_gate_ec4a71a97f621633c46ae15c10d300f78a1a62aced39ba29f63f8a7cc3794619
+phase3_hash: sha256:00bde99a8569497ddfd1821d5736f22f9bfc8bdc7973bbfa7873f22321a0f3b3
+policy_version: 1.0.0

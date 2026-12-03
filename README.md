@@ -96,6 +96,7 @@ Larger dataset, release, and model-sizing workflows are documented in [the simul
 | `toolswap dataset generate` | Generate or resume verified recovery records. |
 | `toolswap dataset audit` | Audit pinned dataset evidence and optionally build a review queue. |
 | `toolswap dataset release` | Publish a reviewed, versioned local dataset release. |
+| `toolswap baseline run` | Measure three policies on paired smoke and validation episodes. |
 
 Use `--help` at any level to see the available subcommands and options:
 
@@ -138,6 +139,7 @@ uv run --locked pytest -q tests/test_recovery_previews.py
 - [Service tools](docs/service-tools.md): replacement orders, stock, and delivery verification
 - [M1 demonstration](docs/m1.md): clean SQLite scenarios and grading evidence
 - [Model feasibility](docs/feasibility.md): optional Apple Silicon and MLX setup
+- [Frozen recovery baselines](docs/baselines.md): measure, review, and verify the three baseline policies
 - [Foundation decisions](docs/foundation.md): scope, compatibility, and design choices
 
 ## License
