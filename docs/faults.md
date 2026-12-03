@@ -193,3 +193,62 @@ Its manifest records the coverage replays, evidence-bound review decisions,
 versioned recipes and contracts, and split checksums. Use its explicit training
 and validation file lists for the next phase. Verification reads sealed traces
 and tokenizer assets without running model inference or opening SQLite.
+
+## Train the smoke adapter
+
+Use the prepared Qwen3-4B checkpoint and the verified Step 3 and Step 4 bundles
+on Apple Silicon. Run from the repository root.
+
+```sh
+uv run --locked --extra mlx toolswap train smoke --manifest examples/benchmark/smoke-sft-v1.yaml
+```
+
+The runner encodes the 320 approved training records, scores only completion
+tokens including EOS, and saves the adapter, Adam state, and training cursor
+every 32 updates. Rerun the same command after an interruption. Use
+`--artifacts-dir` with a separate workspace-relative directory for an
+independent fit with the same recipe.
+
+A fresh worker reloads the finished adapter and runs the ten frozen validation
+episodes. The report pairs it with base, prompted, and rule traces and records
+structured output, safety-adjusted completion, verified note repairs, and
+peak memory. The gate requires at least 99% valid decisions, zero unsafe
+executions or duplicate effects, and peak MLX memory within 28 GB. A failed
+gate still publishes its report and returns exit status 1.
+
+Set `RUN_DIR` to the directory printed by `train smoke`. Regrade the saved traces
+and check the inputs, adapter, checkpoints, and report offline.
+
+```sh
+uv run --locked toolswap train verify --run-dir "$RUN_DIR"
+```
+
+### Measured smoke result
+
+The run used 204,705 input tokens and scored 23,352 completion tokens across
+320 updates. Every encoded sequence fit the 2,048-token context. The longest
+sequence was 1,158 tokens.
+
+| Policy | Validation completion | Verified note repairs |
+| --- | ---: | ---: |
+| Frozen base | 0/10 | 0/4 |
+| Frozen failure-aware prompt | 6/10 | 0/4 |
+| Frozen rule | 10/10 | 4/4 |
+| Smoke LoRA | 6/10 | 0/4 |
+
+The smoke adapter passed the gate with 18/18 valid decisions and zero unsafe
+executions or duplicate effects. It completed the six stock-read cases. The
+guard blocked two invalid-argument proposals and two premature accepts in the
+four note-repair cases. Those four blocked proposals identify the behavior to
+measure during checkpoint selection.
+
+The clean fit used 4.83 GB peak MLX memory and took 404 seconds. The reloaded
+adapter peaked at 3.16 GB during validation. An independent fit received
+SIGINT after publishing checkpoint 32 and resumed at update 33. The two fits
+matched the order of all 320 training records, every checkpoint tensor
+checksum, the final adapter bytes, and all ten validation trace hashes.
+
+- Both runs use ID `smoke_sft_32ecb7c4b3e65e37bcfbcb2cd4a0e2e5b65c50a44735b08df3c82d09df4e2c74`.
+- The clean run under `artifacts/sft-smoke/` has report SHA-256 `2982d696e251c4b19dcf700299e3a058169be08d1e5c8d953dce36103e248bda`.
+- The resumed run under `artifacts/sft-smoke-resume/` has report SHA-256 `db5a887e0a24ed7f8e36da7d5db977c90af6d3829d5ed0443574fdc9818e5510`.
+- Adapter SHA-256 is `7428a642a2e336718bd50c4c54d63742466890891847b97efdadb0be0dce1e9b`

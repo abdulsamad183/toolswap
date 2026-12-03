@@ -97,6 +97,7 @@ Larger dataset, release, and model-sizing workflows are documented in [the simul
 | `toolswap dataset audit` | Audit pinned dataset evidence and optionally build a review queue. |
 | `toolswap dataset release` | Publish a reviewed, versioned local dataset release. |
 | `toolswap baseline run` | Measure three policies on paired smoke and validation episodes. |
+| `toolswap train smoke` | Train or resume the smoke adapter and evaluate it on frozen validation cases. |
 
 Use `--help` at any level to see the available subcommands and options:
 

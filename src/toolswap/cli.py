@@ -36,6 +36,7 @@ from toolswap.recovery.evidence import record_line, verify_bundle
 from toolswap.recovery.phase3_gate import phase3_gate
 from toolswap.recovery.size_study import run_size_study
 from toolswap.recovery.smoke_gate import TOKENIZER_DIRECTORY, SmokeShortfall
+from toolswap.recovery.smoke_sft import DEFAULT_ARTIFACTS, SmokeReport, run_smoke, verify_smoke
 from toolswap.replay import ArtifactError
 from toolswap.scenario import FIXTURES, run_scenario
 
@@ -48,12 +49,14 @@ scenario_app = typer.Typer(help="Run a local mock scenario.")
 trace_app = typer.Typer(help="Inspect local recovery evidence.")
 dataset_app = typer.Typer(help="Generate, audit, and release synthetic recovery records.")
 baseline_app = typer.Typer(help="Measure and freeze paired recovery baselines.")
+train_app = typer.Typer(help="Train and verify the local smoke adapter.")
 app.add_typer(config_app, name="config")
 app.add_typer(contract_app, name="contract")
 app.add_typer(scenario_app, name="scenario")
 app.add_typer(trace_app, name="trace")
 app.add_typer(dataset_app, name="dataset")
 app.add_typer(baseline_app, name="baseline")
+app.add_typer(train_app, name="train")
 
 
 def _failure(error: InputError | ValidationError | OSError) -> typer.Exit:
@@ -373,6 +376,55 @@ def baseline_verify(
         raise _failure(exc) from None
     typer.echo("Integrity: PASS")
     _print_freeze(frozen)
+
+
+def _print_smoke(report: SmokeReport) -> None:
+    typer.echo(f"Report SHA-256: {content_hash(record_line(report))}")
+    typer.echo(
+        f"Validation: {report.validation_success}/{len(report.validation)} complete, "
+        f"{report.valid_outputs}/{report.outputs} valid decisions, "
+        f"{report.repair_cases_verified}/4 verified note repairs"
+    )
+    if report.gate_failures:
+        typer.echo(f"Smoke gate: FAIL ({', '.join(report.gate_failures)})")
+        raise typer.Exit(1)
+    typer.echo("Smoke gate: PASS")
+
+
+@train_app.command("smoke")
+def train_smoke(
+    manifest: Annotated[Path, typer.Option("--manifest")],
+    artifacts_dir: Annotated[str, typer.Option("--artifacts-dir")] = DEFAULT_ARTIFACTS,
+) -> None:
+    """Train or resume the approved 320-row smoke job."""
+    try:
+        _, report = run_smoke(manifest, Path.cwd().resolve(), FIXTURES, artifacts_dir, typer.echo)
+    except KeyboardInterrupt:
+        typer.echo("Training interrupted. Rerun the command to resume durable progress.", err=True)
+        raise typer.Exit(130) from None
+    except ArtifactError as exc:
+        typer.echo(f"Smoke training evidence error: {exc}", err=True)
+        raise typer.Exit(3) from None
+    except (InputError, ValidationError, OSError) as exc:
+        raise _failure(exc) from None
+    _print_smoke(report)
+
+
+@train_app.command("verify")
+def train_verify(
+    run_dir: Annotated[Path, typer.Option("--run-dir")],
+    expected_hash: Annotated[str | None, typer.Option("--expected-hash")] = None,
+) -> None:
+    """Verify the trainer evidence and recompute the paired report offline."""
+    try:
+        report = verify_smoke(run_dir, Path.cwd().resolve(), FIXTURES, expected_hash)
+    except ArtifactError as exc:
+        typer.echo(f"Smoke training evidence error: {exc}", err=True)
+        raise typer.Exit(3) from None
+    except (InputError, ValidationError, OSError) as exc:
+        raise _failure(exc) from None
+    typer.echo("Integrity: PASS")
+    _print_smoke(report)
 
 
 def main() -> None:

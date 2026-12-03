@@ -1,0 +1,4 @@
+schema_version: 1.0.0
+baseline_dir: artifacts/baselines/baseline_bc92671bbbe41012130496b3219c4a1d1ec5c0c8fdc292b9872f1c30b3ac7938
+baseline_hash: sha256:944de95b7495c5fc1e6452465c7af18d06e5e7d6d2388b89c312f306412aee7e
+smoke_release_hash: sha256:fc78727ba3e8925a88fa0b65aa96531fb772ed03a609fc712f4ac94bdd5d0b7c
