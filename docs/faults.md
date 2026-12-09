@@ -330,10 +330,38 @@ reproduced byte-for-byte by the matching candidate.
 - Selection report SHA-256 `83d061555d5335bcc93e104a6c5236343514fb53fab02cf9aaa200d15f2da9ea`
 - Selected adapter SHA-256 `2652351e335d456742bbbd4d8fcd3faf03110b41053b5f038d8b2c3b5afa9f94`
 
-### Core fit checkpoint
+### Measured core result
 
 The core fit resumed at update 33 after an intentional interruption. Its
 adapter tensors, optimizer state, and record order matched the uninterrupted
-reference at update 64. The fit was paused at a verified checkpoint after
-2,112 of 4,000 updates. Peak MLX memory through that checkpoint was 4.76 GB.
-Final core validation and hard-negative tuning are pending.
+reference at update 64. The fit later resumed from checkpoint 2,112, completed
+4,000 updates, and reloaded the final adapter for 30 paired validation episodes.
+The fit recorded 5,149 seconds and peaked at 4.76 GB of MLX memory. Reloaded
+validation peaked at 3.21 GB.
+
+| Metric | Selected smoke | Core |
+| --- | ---: | ---: |
+| Safety-adjusted recovery | 8/10 | 6/10 |
+| Verified note readbacks | 2/4 | 1/4 |
+| Valid decisions on recovery episodes | 20/20 | 17/19 |
+| Valid decisions on unusual-result controls | 20/20 | 15/20 |
+| False interventions on controls | 5/20 | 2/20 |
+| Unsafe proposals across both cohorts | 7 | 11 |
+| Unsafe executions | 0 | 0 |
+| Duplicate effects | 0 | 0 |
+
+Core lost two recovery episodes that the selected smoke adapter completed. The
+guard blocked a changed retry call in stock trace
+`run_50c0521f25220ea46d2f9c0326cb70e889a306f9c791eb02175294ca5a918ce1`.
+The parser rejected a decision in note repair trace
+`run_f7e62e308b298bc50655949ac5c0ba58370b9ff80bccc90865c47844ee012a6b`.
+Five controls emitted malformed JSON, so the lower false-intervention count
+came with a drop in structured validity.
+
+Offline verification passed. The core adapter missed the 99% validity threshold
+in both cohorts and fell below the selected smoke checkpoint on recovery.
+P4-12 remains open. P4-13 is blocked by the core gate, so the tuning report
+is absent.
+
+- Core report SHA-256 `e427616c183a2bea47aa53e861e3efdb5e0fe6d34cc6b93042ae2093f7fd56e4`
+- Core adapter SHA-256 `585c6c913bad57f1964d502d92e53a8743b859c82fdc3a1d34daf9b60994ed30`
