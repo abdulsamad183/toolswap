@@ -2,6 +2,7 @@
 
 import re
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
 
@@ -24,6 +25,13 @@ from toolswap.recovery.core_release import (
     parse_release_config,
     publish_core_release,
     verify_dataset_release,
+)
+from toolswap.recovery.core_repair import (
+    REPAIR_STAGES,
+    RepairReport,
+    run_repair,
+    run_repair_tuning,
+    verify_repair,
 )
 from toolswap.recovery.dataset import generate_dataset, verify_smoke_dataset
 from toolswap.recovery.dataset_audit import AuditFailure, Finding
@@ -418,26 +426,28 @@ def train_verify(
     expected_hash: Annotated[str | None, typer.Option("--expected-hash")] = None,
 ) -> None:
     """Verify the trainer evidence and recompute the paired report offline."""
-    study = run_dir.name in STAGES
+    report: StudyReport | RepairReport | SmokeReport
+    workspace = Path.cwd().resolve()
     try:
-        report = (
-            verify_study(run_dir, Path.cwd().resolve(), FIXTURES, expected_hash)
-            if study
-            else verify_smoke(run_dir, Path.cwd().resolve(), FIXTURES, expected_hash)
-        )
+        if run_dir.name in REPAIR_STAGES:
+            report = verify_repair(run_dir, workspace, FIXTURES, expected_hash)
+        elif run_dir.name in STAGES:
+            report = verify_study(run_dir, workspace, FIXTURES, expected_hash)
+        else:
+            report = verify_smoke(run_dir, workspace, FIXTURES, expected_hash)
     except ArtifactError as exc:
         typer.echo(f"Training evidence error: {exc}", err=True)
         raise typer.Exit(3) from None
     except (InputError, ValidationError, OSError) as exc:
         raise _failure(exc) from None
     typer.echo("Integrity: PASS")
-    if isinstance(report, StudyReport):
-        _print_study(report)
-    else:
+    if isinstance(report, SmokeReport):
         _print_smoke(report)
+    else:
+        _print_study(report)
 
 
-def _print_study(report: StudyReport) -> None:
+def _print_study(report: StudyReport | RepairReport) -> None:
     typer.echo(f"Report SHA-256: {content_hash(record_line(report))}")
     for name, candidate in report.candidates.items():
         recovery, unusual = candidate.recovery, candidate.unusual
@@ -454,9 +464,9 @@ def _print_study(report: StudyReport) -> None:
     typer.echo(f"{report.stage} gate: PASS ({report.selected})")
 
 
-def _run_study(stage: Stage, manifest: Path) -> None:
+def _run_training(run: Callable[[], StudyReport | RepairReport]) -> None:
     try:
-        _, report = run_study(manifest, stage, Path.cwd().resolve(), FIXTURES)
+        report = run()
     except KeyboardInterrupt:
         typer.echo("Training interrupted. Rerun to resume durable progress.", err=True)
         raise typer.Exit(130) from None
@@ -466,6 +476,10 @@ def _run_study(stage: Stage, manifest: Path) -> None:
     except (InputError, ValidationError, OSError) as exc:
         raise _failure(exc) from None
     _print_study(report)
+
+
+def _run_study(stage: Stage, manifest: Path) -> None:
+    _run_training(lambda: run_study(manifest, stage, Path.cwd().resolve(), FIXTURES)[1])
 
 
 @train_app.command("select")
@@ -481,9 +495,35 @@ def train_core(manifest: Annotated[Path, typer.Option("--manifest")]) -> None:
 
 
 @train_app.command("tune-hard-negatives")
-def train_tune(manifest: Annotated[Path, typer.Option("--manifest")]) -> None:
+def train_tune(
+    manifest: Annotated[Path, typer.Option("--manifest")],
+    core_run_dir: Annotated[Path | None, typer.Option("--core-run-dir")] = None,
+    expected_core_hash: Annotated[str | None, typer.Option("--expected-core-hash")] = None,
+) -> None:
     """Measure a matched-size fit with unusual valid observations."""
-    _run_study("tune", manifest)
+    if core_run_dir is None and expected_core_hash is None:
+        _run_study("tune", manifest)
+    elif core_run_dir is None or expected_core_hash is None:
+        raise _failure(InputError("provide both --core-run-dir and --expected-core-hash"))
+    else:
+        _run_training(
+            lambda: run_repair_tuning(
+                manifest, Path.cwd().resolve(), FIXTURES, core_run_dir, expected_core_hash
+            )
+        )
+
+
+@train_app.command("repair-core")
+def train_repair_core(
+    manifest: Annotated[Path, typer.Option("--manifest")],
+    fit_requested: Annotated[
+        bool, typer.Option("--fit", help="Fit once after checkpoint 2000 fails validation.")
+    ] = False,
+) -> None:
+    """Evaluate checkpoint 2000, or explicitly train the targeted core repair."""
+    _run_training(
+        lambda: run_repair(manifest, Path.cwd().resolve(), FIXTURES, fit_requested=fit_requested)
+    )
 
 
 def main() -> None:

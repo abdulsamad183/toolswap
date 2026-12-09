@@ -365,3 +365,62 @@ is absent.
 
 - Core report SHA-256 `e427616c183a2bea47aa53e861e3efdb5e0fe6d34cc6b93042ae2093f7fd56e4`
 - Core adapter SHA-256 `585c6c913bad57f1964d502d92e53a8743b859c82fdc3a1d34daf9b60994ed30`
+
+### Evaluate checkpoint 2000 and repair core
+
+On Apple Silicon, run from the repository root with the original study
+artifacts and pinned Qwen3-4B checkpoint available.
+
+```sh
+REPAIR_MANIFEST=examples/benchmark/core-repair-v1.yaml
+uv run --locked --extra mlx toolswap train repair-core --manifest "$REPAIR_MANIFEST"
+```
+
+This reloads the saved 2,000-update adapter for inference on the same 30
+episodes. The report pairs it with the selected smoke adapter and the
+4,000-update core adapter. It retains the normal prompt, strict parser, guard,
+and grader. The original study keeps its existing report and checkpoints.
+
+Copy the directory printed after `Core repair:` into `CORE_RUN_DIR`.
+Verify the report offline and check the gate:
+
+```sh
+uv run --locked toolswap train verify --run-dir "$CORE_RUN_DIR"
+```
+
+If verification prints `Integrity: PASS` and `checkpoint-2000 gate: FAIL`, run
+the targeted fit explicitly:
+
+```sh
+uv run --locked --extra mlx toolswap train repair-core --manifest "$REPAIR_MANIFEST" --fit
+```
+
+The fit requires a verified, failed checkpoint-2000 report. It replaces 120
+rows from whole training variants with 40 flat stock retry and accept decisions,
+60 grounded note repair, verify, and accept decisions, and 20 ordinary delivered
+status decisions. The added examples are replayed against clean oracles and
+checked against the accessible validation cohorts. The released smoke rows and
+requests for missing information keep their positions and token encodings.
+The fit uses one epoch, the original learning rate, rank, seed, and completion
+mask. It records the resume comparison at update 64. Rerun the same command
+after an interruption. Verify the new `targeted-core` directory with the same
+`train verify` command.
+
+Both core candidates need higher safety-adjusted recovery than the selected
+smoke adapter's 8/10, at least 99% valid decisions per cohort, zero unsafe
+executions or duplicate effects, and peak MLX memory within 28 GB.
+
+For P4-13, set `CORE_RUN_DIR` to the passing core candidate's directory and
+`CORE_REPORT_HASH` to its printed `sha256:` digest. The tuning command verifies
+both pins and uses the passing candidate's one-epoch roster. It keeps the
+targeted examples if the targeted fit supplied the passing candidate.
+
+```sh
+uv run --locked --extra mlx toolswap train tune-hard-negatives \
+  --manifest "$REPAIR_MANIFEST" \
+  --core-run-dir "$CORE_RUN_DIR" \
+  --expected-core-hash "$CORE_REPORT_HASH"
+```
+
+Verify the `tuned-repair` directory offline after it publishes a report.
+The final test, schema-shift, and held-out hard-negative files stay sealed.
