@@ -1,0 +1,4 @@
+schema_version: 1.0.0
+smoke_dir: artifacts/sft-smoke/smoke_sft_32ecb7c4b3e65e37bcfbcb2cd4a0e2e5b65c50a44735b08df3c82d09df4e2c74
+smoke_hash: sha256:2982d696e251c4b19dcf700299e3a058169be08d1e5c8d953dce36103e248bda
+core_hash: sha256:7bad0aba4adbcf919e2949eb7fcacd29a0fa326b3596c7f75f55192a3a81c5a6

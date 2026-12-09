@@ -252,3 +252,48 @@ checksum, the final adapter bytes, and all ten validation trace hashes.
 - The clean run under `artifacts/sft-smoke/` has report SHA-256 `2982d696e251c4b19dcf700299e3a058169be08d1e5c8d953dce36103e248bda`.
 - The resumed run under `artifacts/sft-smoke-resume/` has report SHA-256 `db5a887e0a24ed7f8e36da7d5db977c90af6d3829d5ed0443574fdc9818e5510`.
 - Adapter SHA-256 is `7428a642a2e336718bd50c4c54d63742466890891847b97efdadb0be0dce1e9b`
+
+## Select, train, and validate the core adapter
+
+On Apple Silicon, use the same local Qwen3-4B checkpoint, verified smoke run,
+Step 3 handoff, and Step 4 baseline freeze. The study manifest also pins the
+2,000-row core release. Run from the repository root.
+
+```sh
+MANIFEST=examples/benchmark/adapter-study-v1.yaml
+uv run --locked --extra mlx toolswap train select --manifest "$MANIFEST"
+uv run --locked --extra mlx toolswap train core --manifest "$MANIFEST"
+uv run --locked --extra mlx toolswap train tune-hard-negatives --manifest "$MANIFEST"
+```
+
+Selection compares two learning rates, one and two epochs, and both frozen
+prompts. All arms use the ten existing recovery episodes and 20 new validation
+controls. Each control has one opportunity to accept a verified unusual result.
+The study replays and pins the control oracles and 160 separate training
+examples before scoring candidates. The evaluator's sealed splits remain closed.
+
+The core fit uses all 2,000 approved records. Tuning replaces 40 records from
+whole variants in each of the four core fault families with the 160 replayed
+examples. Both fits use the selected configuration and keep the order of
+unreplaced rows. Training checkpoints are published every 32 updates and at
+epoch boundaries. Rerun the same command after an interruption.
+
+Each model arm needs at least 99% valid decisions in each cohort, zero unsafe
+executions and duplicate effects, and peak MLX memory at or below 28 GB. Core
+also needs more recovery successes than the selected smoke checkpoint. A core
+quality miss with the shared gates intact still allows diagnostic tuning. For
+tuning to pass, it must preserve each successful core recovery and reduce false
+interventions, with a tie allowed when core has zero.
+
+Set `RUN_DIR` to the directory printed for the stage. Optionally pass
+`--expected-hash` with the printed report digest to check a particular result.
+
+```sh
+uv run --locked toolswap train verify --run-dir "$RUN_DIR"
+```
+
+Verification recomputes the metrics and decisions from saved traces. Exit
+status 1 with `Integrity: PASS` means the evidence verified and a quality gate
+failed. A selection with zero eligible candidates leaves core and tuning
+pending. An infrastructure error must be resolved before an affected stage can
+publish a complete report.

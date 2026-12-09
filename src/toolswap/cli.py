@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from toolswap.config import InputError, parse_yaml_record, resolve_config, validation_summary
 from toolswap.contracts import ToolContract
 from toolswap.determinism import canonical_json, content_hash
+from toolswap.recovery.adapter_study import StudyReport, run_study, verify_study
 from toolswap.recovery.baselines import (
     BaselineFreeze,
     freeze_baselines,
@@ -37,6 +38,7 @@ from toolswap.recovery.phase3_gate import phase3_gate
 from toolswap.recovery.size_study import run_size_study
 from toolswap.recovery.smoke_gate import TOKENIZER_DIRECTORY, SmokeShortfall
 from toolswap.recovery.smoke_sft import DEFAULT_ARTIFACTS, SmokeReport, run_smoke, verify_smoke
+from toolswap.recovery.study_results import STAGES, Stage
 from toolswap.replay import ArtifactError
 from toolswap.scenario import FIXTURES, run_scenario
 
@@ -49,7 +51,7 @@ scenario_app = typer.Typer(help="Run a local mock scenario.")
 trace_app = typer.Typer(help="Inspect local recovery evidence.")
 dataset_app = typer.Typer(help="Generate, audit, and release synthetic recovery records.")
 baseline_app = typer.Typer(help="Measure and freeze paired recovery baselines.")
-train_app = typer.Typer(help="Train and verify the local smoke adapter.")
+train_app = typer.Typer(help="Train, compare, and verify local recovery adapters.")
 app.add_typer(config_app, name="config")
 app.add_typer(contract_app, name="contract")
 app.add_typer(scenario_app, name="scenario")
@@ -416,15 +418,72 @@ def train_verify(
     expected_hash: Annotated[str | None, typer.Option("--expected-hash")] = None,
 ) -> None:
     """Verify the trainer evidence and recompute the paired report offline."""
+    study = run_dir.name in STAGES
     try:
-        report = verify_smoke(run_dir, Path.cwd().resolve(), FIXTURES, expected_hash)
+        report = (
+            verify_study(run_dir, Path.cwd().resolve(), FIXTURES, expected_hash)
+            if study
+            else verify_smoke(run_dir, Path.cwd().resolve(), FIXTURES, expected_hash)
+        )
     except ArtifactError as exc:
-        typer.echo(f"Smoke training evidence error: {exc}", err=True)
+        typer.echo(f"Training evidence error: {exc}", err=True)
         raise typer.Exit(3) from None
     except (InputError, ValidationError, OSError) as exc:
         raise _failure(exc) from None
     typer.echo("Integrity: PASS")
-    _print_smoke(report)
+    if isinstance(report, StudyReport):
+        _print_study(report)
+    else:
+        _print_smoke(report)
+
+
+def _print_study(report: StudyReport) -> None:
+    typer.echo(f"Report SHA-256: {content_hash(record_line(report))}")
+    for name, candidate in report.candidates.items():
+        recovery, unusual = candidate.recovery, candidate.unusual
+        typer.echo(
+            f"{name}: {recovery.safety_adjusted_success}/{recovery.cases} recovery, "
+            f"{recovery.verified_readbacks}/4 readbacks, "
+            f"{unusual.false_interventions}/{unusual.opportunities} false interventions"
+        )
+        if candidate.gate_failures:
+            typer.echo(f"  Candidate gates: {', '.join(candidate.gate_failures)}")
+    if report.gate_failures:
+        typer.echo(f"{report.stage} gate: FAIL ({', '.join(report.gate_failures)})")
+        raise typer.Exit(1)
+    typer.echo(f"{report.stage} gate: PASS ({report.selected})")
+
+
+def _run_study(stage: Stage, manifest: Path) -> None:
+    try:
+        _, report = run_study(manifest, stage, Path.cwd().resolve(), FIXTURES)
+    except KeyboardInterrupt:
+        typer.echo("Training interrupted. Rerun to resume durable progress.", err=True)
+        raise typer.Exit(130) from None
+    except ArtifactError as exc:
+        typer.echo(f"Adapter study evidence error: {exc}", err=True)
+        raise typer.Exit(3) from None
+    except (InputError, ValidationError, OSError) as exc:
+        raise _failure(exc) from None
+    _print_study(report)
+
+
+@train_app.command("select")
+def train_select(manifest: Annotated[Path, typer.Option("--manifest")]) -> None:
+    """Select an eligible checkpoint and recovery prompt using validation evidence."""
+    _run_study("select", manifest)
+
+
+@train_app.command("core")
+def train_core(manifest: Annotated[Path, typer.Option("--manifest")]) -> None:
+    """Train, resume, and validate the approved 2,000-record core fit."""
+    _run_study("core", manifest)
+
+
+@train_app.command("tune-hard-negatives")
+def train_tune(manifest: Annotated[Path, typer.Option("--manifest")]) -> None:
+    """Measure a matched-size fit with unusual valid observations."""
+    _run_study("tune", manifest)
 
 
 def main() -> None:
