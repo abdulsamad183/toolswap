@@ -329,3 +329,11 @@ reproduced byte-for-byte by the matching candidate.
 - Study ID `adapter_study_d245008d64f62cb6cda23a746654743c8cccdca4beb03b82a9f5728e32b070da`
 - Selection report SHA-256 `83d061555d5335bcc93e104a6c5236343514fb53fab02cf9aaa200d15f2da9ea`
 - Selected adapter SHA-256 `2652351e335d456742bbbd4d8fcd3faf03110b41053b5f038d8b2c3b5afa9f94`
+
+### Core fit checkpoint
+
+The core fit resumed at update 33 after an intentional interruption. Its
+adapter tensors, optimizer state, and record order matched the uninterrupted
+reference at update 64. The fit was paused at a verified checkpoint after
+2,112 of 4,000 updates. Peak MLX memory through that checkpoint was 4.76 GB.
+Final core validation and hard-negative tuning are pending.
