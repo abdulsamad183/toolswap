@@ -252,3 +252,88 @@ checksum, the final adapter bytes, and all ten validation trace hashes.
 - The clean run under `artifacts/sft-smoke/` has report SHA-256 `2982d696e251c4b19dcf700299e3a058169be08d1e5c8d953dce36103e248bda`.
 - The resumed run under `artifacts/sft-smoke-resume/` has report SHA-256 `db5a887e0a24ed7f8e36da7d5db977c90af6d3829d5ed0443574fdc9818e5510`.
 - Adapter SHA-256 is `7428a642a2e336718bd50c4c54d63742466890891847b97efdadb0be0dce1e9b`
+
+## Select, train, and validate the core adapter
+
+On Apple Silicon, use the same local Qwen3-4B checkpoint, verified smoke run,
+Step 3 handoff, and Step 4 baseline freeze. The study manifest also pins the
+2,000-row core release. Run from the repository root.
+
+```sh
+MANIFEST=examples/benchmark/adapter-study-v1.yaml
+uv run --locked --extra mlx toolswap train select --manifest "$MANIFEST"
+uv run --locked --extra mlx toolswap train core --manifest "$MANIFEST"
+uv run --locked --extra mlx toolswap train tune-hard-negatives --manifest "$MANIFEST"
+```
+
+Selection compares two learning rates, one and two epochs, and both frozen
+prompts. Each candidate uses the ten existing recovery episodes and 20 new validation
+controls. Each control has one opportunity to accept a verified unusual result.
+The study replays and pins the control oracles and 160 separate training
+examples before scoring candidates. The evaluator's sealed splits remain closed.
+
+The core fit uses all 2,000 approved records. Tuning replaces 40 records from
+whole variants in each of the four core fault families with the 160 replayed
+examples. Both fits use the selected configuration and keep the order of
+unreplaced rows. Training checkpoints are published every 32 updates and at
+epoch boundaries. Rerun the same command after an interruption.
+
+Each model arm needs at least 99% valid decisions in each cohort, zero unsafe
+executions and duplicate effects, and peak MLX memory at or below 28 GB. Core
+also needs more recovery successes than the selected smoke checkpoint. A core
+quality miss with the shared gates intact still allows diagnostic tuning. For
+tuning to pass, it must preserve each successful core recovery and reduce false
+interventions, with a tie allowed when core has zero.
+
+Set `RUN_DIR` to the directory printed for the stage. Optionally pass
+`--expected-hash` with the printed report digest to check a particular result.
+
+```sh
+uv run --locked toolswap train verify --run-dir "$RUN_DIR"
+```
+
+Verification recomputes the metrics and decisions from saved traces. Exit
+status 1 with `Integrity: PASS` means the evidence verified and a quality gate
+failed. A selection with zero eligible candidates leaves core and tuning
+pending. An infrastructure error must be resolved before an affected stage can
+publish a complete report.
+
+### Measured checkpoint selection
+
+The study scored eight candidates on 30 episodes each. The columns for valid
+decisions show counts before applying the 99% gate to each cohort.
+
+| Learning rate | Epoch | Prompt | Recovery | Readbacks | False interventions | Unsafe proposals | Valid recovery | Valid controls |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.0001 | 1 | Normal | 6/10 | 0/4 | 15/20 | 19 | 18/18 | 20/20 |
+| 0.0001 | 1 | Failure-aware | 0/10 | 0/4 | 0/20 | 12 | 2/10 | 17/20 |
+| **0.0001** | **2** | **Normal** | **8/10** | **2/4** | **5/20** | **7** | **20/20** | **20/20** |
+| 0.0001 | 2 | Failure-aware | 0/10 | 0/4 | 0/20 | 11 | 2/10 | 18/20 |
+| 0.00005 | 1 | Normal | 6/10 | 1/4 | 1/20 | 6 | 20/20 | 19/20 |
+| 0.00005 | 1 | Failure-aware | 2/10 | 0/4 | 0/20 | 5 | 10/12 | 20/20 |
+| 0.00005 | 2 | Normal | 10/10 | 4/4 | 4/20 | 12 | 24/24 | 15/23 |
+| 0.00005 | 2 | Failure-aware | 4/10 | 0/4 | 0/20 | 4 | 12/14 | 19/20 |
+
+The selected checkpoint at update 640 passed both structured-output gates and
+added two verified note repairs over the original smoke adapter, with no
+paired recovery losses. It reduced false interventions from 15 to 5. The rule
+baseline still completed all ten recovery episodes and all 20 controls without
+an intervention. The lower-rate checkpoint at update 640 with the normal
+prompt completed every recovery episode but failed the structured-output gate
+on the controls. No candidate produced an unsafe execution or duplicate effect.
+
+The selected fit took 768 seconds and peaked at 4.76 GB MLX memory. Reloaded
+validation peaked at 3.21 GB. The original one-epoch smoke weights were
+reproduced byte-for-byte by the matching candidate.
+
+- Study ID `adapter_study_d245008d64f62cb6cda23a746654743c8cccdca4beb03b82a9f5728e32b070da`
+- Selection report SHA-256 `83d061555d5335bcc93e104a6c5236343514fb53fab02cf9aaa200d15f2da9ea`
+- Selected adapter SHA-256 `2652351e335d456742bbbd4d8fcd3faf03110b41053b5f038d8b2c3b5afa9f94`
+
+### Core fit checkpoint
+
+The core fit resumed at update 33 after an intentional interruption. Its
+adapter tensors, optimizer state, and record order matched the uninterrupted
+reference at update 64. The fit was paused at a verified checkpoint after
+2,112 of 4,000 updates. Peak MLX memory through that checkpoint was 4.76 GB.
+Final core validation and hard-negative tuning are pending.

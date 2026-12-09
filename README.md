@@ -98,6 +98,10 @@ Larger dataset, release, and model-sizing workflows are documented in [the simul
 | `toolswap dataset release` | Publish a reviewed, versioned local dataset release. |
 | `toolswap baseline run` | Measure three policies on paired smoke and validation episodes. |
 | `toolswap train smoke` | Train or resume the smoke adapter and evaluate it on frozen validation cases. |
+| `toolswap train select` | Compare smoke checkpoints and prompts on paired validation cases. |
+| `toolswap train core` | Train and validate the primary adapter on the approved core release. |
+| `toolswap train tune-hard-negatives` | Measure a matched-size fit with unusual valid observations. |
+| `toolswap train verify` | Recompute smoke or adapter study results from saved evidence. |
 
 Use `--help` at any level to see the available subcommands and options:
 
