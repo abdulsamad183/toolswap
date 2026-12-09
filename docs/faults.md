@@ -424,3 +424,29 @@ uv run --locked --extra mlx toolswap train tune-hard-negatives \
 
 Verify the `tuned-repair` directory offline after it publishes a report.
 The final test, schema-shift, and held-out hard-negative files stay sealed.
+
+### Checkpoint 2000 failure and targeted fit pause
+
+The saved checkpoint from the original core fit completed **2/10** recovery
+episodes and **2/4** verified note readbacks. It produced **14/14** valid
+recovery decisions and **15/20** valid unusual-result decisions. The five
+remaining controls emitted malformed JSON. The report counted **0/20** false
+interventions, zero unsafe executions, and zero duplicate effects. Offline
+verification passed. The checkpoint missed the 99% validity gate on the
+controls and the recovery gate against the selected smoke adapter's 8/10.
+
+The targeted fit matched the uninterrupted reference at update 64 and then
+paused at verified checkpoint **448 of 2,000**. Rerun the same fit command
+to resume at update 449:
+
+```sh
+uv run --locked --extra mlx toolswap train repair-core \
+  --manifest examples/benchmark/core-repair-v1.yaml --fit
+```
+
+P4-12 remains in progress. P4-13 requires a passing targeted-core validation
+report.
+
+- Repair study ID `core_repair_006e355c41ef9c5a4b687ccb47f4f55c78287ca6cbfebd61a42a0b9649cfc8df`
+- Checkpoint 2000 report SHA-256 `d4261e09605136f0c76381de4fd4be086abd4b4c75f3b7842f1ea0346856c91c`
+- Targeted checkpoint 448 record SHA-256 `b4007f0b8e2778d8b19fa9158cd5028064586ec2224693422e72243c0d8eed4d`
