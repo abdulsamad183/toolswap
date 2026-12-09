@@ -1,5 +1,7 @@
 """Dispatch bundled scenarios and preserve the original feasibility replay."""
 
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
@@ -20,11 +22,11 @@ from toolswap.contracts import (
 )
 from toolswap.determinism import canonical_json, content_hash, stable_id
 from toolswap.grading import evaluate_assertion
-from toolswap.m1 import run_clean_scenario
+from toolswap.m1 import prepare_clean_scenario
 from toolswap.recovery.benchmark import CLEAN_ORACLE
 from toolswap.recovery.faults import FaultManifest
 from toolswap.recovery.scenarios import POLICY as RECOVERY_POLICY
-from toolswap.recovery.scenarios import run_clean_oracle, run_recovery
+from toolswap.recovery.scenarios import _execute_run, _prepare_run, _run_clean
 from toolswap.replay import (
     ArtifactError,
     ScenarioRun,
@@ -73,23 +75,44 @@ def _stub_proposal(observation: JsonObject) -> bytes:
     return canonical_json(decision.model_dump(mode="json"))
 
 
-def run_scenario(path: Path, root: Path, *, fault_path: Path | None = None) -> ScenarioRun:
+def _prepare_scenario(
+    path: Path, root: Path, fault_path: Path | None
+) -> tuple[Path, Callable[[], ScenarioRun]]:
+    root = root.resolve()
     manifest = resolve_config(path, root)
+    storage = run_directory(root, manifest.artifacts_dir, "")
+    for directory in (storage, *storage.parents):
+        if directory.is_relative_to(root) and directory.exists() and not directory.is_dir():
+            raise ArtifactError(f"run storage is blocked by {directory.relative_to(root)}")
+
+    # Use the frozen preparation and execution paths without changing their evidence hashes.
     if manifest.policy == CLEAN_ORACLE:
         if fault_path is not None:
             raise InputError("clean oracle cannot use a fault manifest")
-        return run_clean_oracle(manifest, root, FIXTURES)
-    if fault_path is not None:
-        fault_manifest = parse_yaml_record(fault_path, FaultManifest)
-        return run_recovery(manifest, root, FIXTURES, fault_manifest=fault_manifest)
-    if manifest.scenario == CASE_READ:
-        return _run_feasibility(manifest, root)
+        prepared = _prepare_run(manifest, FIXTURES)
+        return storage, lambda: _run_clean(prepared, root)[0]
+    if manifest.scenario == CASE_READ and fault_path is None:
+        return storage, _prepare_feasibility(manifest, root)
     if manifest.policy == RECOVERY_POLICY:
-        return run_recovery(manifest, root, FIXTURES)
-    return run_clean_scenario(manifest, root, FIXTURES)
+        faults = parse_yaml_record(fault_path, FaultManifest) if fault_path is not None else None
+        return storage, partial(_execute_run, _prepare_run(manifest, FIXTURES, faults), root)
+    if fault_path is not None:
+        raise InputError("fault manifests require the scripted_recovery policy")
+    return storage, prepare_clean_scenario(manifest, root, FIXTURES)
 
 
-def _run_feasibility(manifest: ResolvedRunManifest, root: Path) -> ScenarioRun:
+def validate_environment(path: Path, root: Path, *, fault_path: Path | None = None) -> Path:
+    """Validate scenario inputs and return the run storage directory without executing."""
+    storage, _ = _prepare_scenario(path, root, fault_path)
+    return storage
+
+
+def run_scenario(path: Path, root: Path, *, fault_path: Path | None = None) -> ScenarioRun:
+    _, execute = _prepare_scenario(path, root, fault_path)
+    return execute()
+
+
+def _prepare_feasibility(manifest: ResolvedRunManifest, root: Path) -> Callable[[], ScenarioRun]:
     if manifest.policy != "stub":
         raise InputError("feasibility requires service_ops.case_read@1.0.0 with stub policy")
     scenario = parse_yaml_record(FIXTURES / "case_read.yaml", Scenario)
@@ -114,6 +137,29 @@ def _run_feasibility(manifest: ResolvedRunManifest, root: Path) -> ScenarioRun:
     observation = _read_case(state, contract)
     if canonical_json(state) != snapshot:
         raise ArtifactError("read-only call changed the mock state")
+    return partial(
+        _run_feasibility,
+        manifest,
+        root,
+        scenario,
+        contract,
+        state,
+        snapshot,
+        state_hash,
+        observation,
+    )
+
+
+def _run_feasibility(
+    manifest: ResolvedRunManifest,
+    root: Path,
+    scenario: Scenario,
+    contract: ToolContract,
+    state: JsonObject,
+    snapshot: bytes,
+    state_hash: str,
+    observation: JsonObject,
+) -> ScenarioRun:
     decision = parse_proposal(_stub_proposal(observation), {CASES_GET.id})
     results = tuple(
         evaluate_assertion(assertion, state, include_path=False)

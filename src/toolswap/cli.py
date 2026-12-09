@@ -10,7 +10,7 @@ import typer
 from pydantic import ValidationError
 
 from toolswap.config import InputError, parse_yaml_record, resolve_config, validation_summary
-from toolswap.contracts import ToolContract
+from toolswap.contracts import JsonObject, ToolContract
 from toolswap.determinism import canonical_json, content_hash
 from toolswap.recovery.adapter_study import StudyReport, run_study, verify_study
 from toolswap.recovery.baselines import (
@@ -33,7 +33,7 @@ from toolswap.recovery.core_repair import (
     run_repair_tuning,
     verify_repair,
 )
-from toolswap.recovery.dataset import generate_dataset, verify_smoke_dataset
+from toolswap.recovery.dataset import prepare_generation, run_generation, verify_smoke_dataset
 from toolswap.recovery.dataset_audit import AuditFailure, Finding
 from toolswap.recovery.dataset_release import (
     ReleaseBlocked,
@@ -45,34 +45,49 @@ from toolswap.recovery.evidence import record_line, verify_bundle
 from toolswap.recovery.phase3_gate import phase3_gate
 from toolswap.recovery.size_study import run_size_study
 from toolswap.recovery.smoke_gate import TOKENIZER_DIRECTORY, SmokeShortfall
-from toolswap.recovery.smoke_sft import DEFAULT_ARTIFACTS, SmokeReport, run_smoke, verify_smoke
+from toolswap.recovery.smoke_sft import (
+    DEFAULT_ARTIFACTS,
+    SmokeConfig,
+    SmokeReport,
+    run_smoke,
+    verify_smoke,
+)
+from toolswap.recovery.smoke_sft import prepare as prepare_smoke
 from toolswap.recovery.study_results import STAGES, Stage
 from toolswap.replay import ArtifactError
-from toolswap.scenario import FIXTURES, run_scenario
+from toolswap.scenario import FIXTURES, run_scenario, validate_environment
 
 app = typer.Typer(
     help="Local reliability benchmark for stateful tool failures.", add_completion=False
 )
 config_app = typer.Typer(help="Resolve run configuration.")
 contract_app = typer.Typer(help="Validate versioned tool contracts.")
+env_app = typer.Typer(help="Check local scenario inputs before execution.")
 scenario_app = typer.Typer(help="Run a local mock scenario.")
 trace_app = typer.Typer(help="Inspect local recovery evidence.")
+data_app = typer.Typer(help="Generate and resume benchmark data.")
 dataset_app = typer.Typer(help="Generate, audit, and release synthetic recovery records.")
 baseline_app = typer.Typer(help="Measure and freeze paired recovery baselines.")
 train_app = typer.Typer(help="Train, compare, and verify local recovery adapters.")
 app.add_typer(config_app, name="config")
 app.add_typer(contract_app, name="contract")
+app.add_typer(env_app, name="env")
 app.add_typer(scenario_app, name="scenario")
 app.add_typer(trace_app, name="trace")
+app.add_typer(data_app, name="data")
 app.add_typer(dataset_app, name="dataset")
 app.add_typer(baseline_app, name="baseline")
 app.add_typer(train_app, name="train")
 
 
-def _failure(error: InputError | ValidationError | OSError) -> typer.Exit:
+def _failure(
+    error: InputError | ValidationError | OSError, *, manifest: Path | None = None
+) -> typer.Exit:
     if isinstance(error, OSError):
         reason = error.strerror or type(error).__name__
         typer.echo(f"Could not read or resolve input ({reason}).", err=True)
+        if manifest is not None:
+            typer.echo(f"Check that {manifest} and its referenced paths are accessible.", err=True)
         return typer.Exit(3)
     message = validation_summary(error) if isinstance(error, ValidationError) else str(error)
     typer.echo(message, err=True)
@@ -97,6 +112,23 @@ def contract_validate(path: Path) -> None:
     except (InputError, ValidationError, OSError) as exc:
         raise _failure(exc) from None
     typer.echo(f"{contract.tool_id}@{contract.version}")
+
+
+@env_app.command("validate")
+def env_validate(
+    manifest: Annotated[Path, typer.Option("--manifest")],
+    fault_manifest: Annotated[Path | None, typer.Option("--fault-manifest")] = None,
+) -> None:
+    """Validate a bundled scenario and optional fault plan without executing."""
+    root = Path.cwd()
+    try:
+        storage = validate_environment(manifest, root, fault_path=fault_manifest)
+    except ArtifactError as exc:
+        typer.echo(f"Artifact integrity error: {exc}", err=True)
+        raise typer.Exit(3) from None
+    except (InputError, ValidationError, OSError) as exc:
+        raise _failure(exc, manifest=manifest) from None
+    typer.echo(f"Validation: PASS\nRun storage: {storage.relative_to(root.resolve())}")
 
 
 @scenario_app.command("run")
@@ -147,30 +179,51 @@ def trace_verify(
     typer.echo(f"Integrity: PASS\nTrace hash: {digest}")
 
 
+@data_app.command("generate")
 @dataset_app.command("generate")
 def dataset_generate(
     manifest: Annotated[Path, typer.Option("--manifest")],
     shard: Annotated[int | None, typer.Option("--shard")] = None,
     tokenizer_dir: Annotated[Path | None, typer.Option("--tokenizer-dir")] = None,
+    resolve_only: Annotated[
+        bool,
+        typer.Option("--resolve-only", help="Print effective config without writing artifacts."),
+    ] = False,
 ) -> None:
     """Generate or resume a local dataset job."""
     root = Path.cwd().resolve()
     try:
-        result = generate_dataset(
-            manifest, root, FIXTURES, shard=shard, tokenizer_dir=tokenizer_dir
+        job = prepare_generation(manifest, root, FIXTURES, shard=shard, tokenizer_dir=tokenizer_dir)
+        if resolve_only:
+            resolved: JsonObject = {
+                "config": job.config.model_dump(mode="json"),
+                "job_dir": job.root.relative_to(root).as_posix(),
+                "work_hash": job.work_hash,
+                "shard": job.shard,
+                "unit_count": len(job.units),
+                "tokenizer_dir": str(job.tokenizer_dir) if job.tokenizer_dir else None,
+            }
+            typer.echo(canonical_json(resolved).decode("utf-8"))
+            return
+        typer.echo(f"Artifacts: {job.root.relative_to(root)}")
+        result = run_generation(job, FIXTURES)
+    except KeyboardInterrupt:
+        typer.echo(
+            "Generation interrupted. Rerun the same command to resume checkpoints.", err=True
         )
+        raise typer.Exit(130) from None
     except SmokeShortfall as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from None
     except ArtifactError as exc:
         typer.echo(f"Dataset evidence error: {exc}", err=True)
+        typer.echo("Restore the verified evidence or select a fresh artifacts_dir.", err=True)
         raise typer.Exit(3) from None
     except sqlite3.Error as exc:
         typer.echo(f"SQLite infrastructure failure ({type(exc).__name__}).", err=True)
         raise typer.Exit(3) from None
     except (InputError, ValidationError, OSError) as exc:
-        raise _failure(exc) from None
-    typer.echo(f"Artifacts: {result.job_dir.relative_to(root)}")
+        raise _failure(exc, manifest=manifest) from None
     if result.manifest is None:
         typer.echo("Shard complete. Waiting for remaining shards.")
         return
@@ -401,22 +454,49 @@ def _print_smoke(report: SmokeReport) -> None:
     typer.echo("Smoke gate: PASS")
 
 
+@train_app.command("sft")
 @train_app.command("smoke")
 def train_smoke(
     manifest: Annotated[Path, typer.Option("--manifest")],
     artifacts_dir: Annotated[str, typer.Option("--artifacts-dir")] = DEFAULT_ARTIFACTS,
+    resolve_only: Annotated[
+        bool,
+        typer.Option("--resolve-only", help="Print verified inputs without starting a worker."),
+    ] = False,
 ) -> None:
     """Train or resume the approved 320-row smoke job."""
     try:
-        _, report = run_smoke(manifest, Path.cwd().resolve(), FIXTURES, artifacts_dir, typer.echo)
+        root = Path.cwd().resolve()
+        if resolve_only:
+            job = prepare_smoke(
+                parse_yaml_record(manifest, SmokeConfig), root, FIXTURES, artifacts_dir
+            )
+            resolved: JsonObject = {
+                "inputs": job.inputs.model_dump(mode="json"),
+                "inputs_hash": job.inputs_hash,
+                "job_dir": job.root.relative_to(root).as_posix(),
+            }
+            typer.echo(canonical_json(resolved).decode("utf-8"))
+            return
+        _, report = run_smoke(manifest, root, FIXTURES, artifacts_dir, typer.echo)
     except KeyboardInterrupt:
         typer.echo("Training interrupted. Rerun the command to resume durable progress.", err=True)
         raise typer.Exit(130) from None
     except ArtifactError as exc:
         typer.echo(f"Smoke training evidence error: {exc}", err=True)
+        if "worker exited with status" in str(exc):
+            typer.echo(
+                "Review the worker output and use the locked MLX extra on Apple Silicon. "
+                "Rerun the same command to resume verified checkpoints.",
+                err=True,
+            )
+        else:
+            typer.echo(
+                "Check the pinned model, release, and baseline paths in the runbook.", err=True
+            )
         raise typer.Exit(3) from None
     except (InputError, ValidationError, OSError) as exc:
-        raise _failure(exc) from None
+        raise _failure(exc, manifest=manifest) from None
     _print_smoke(report)
 
 

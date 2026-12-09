@@ -28,8 +28,11 @@ All commands below should be run from the repository root. Using `uv run --locke
 Start with the committed-timeout example. It simulates a write that succeeds even though the caller sees a timeout. ToolSwap verifies the original request before allowing the workflow to continue.
 
 ```sh
+uv run --locked toolswap env validate --manifest examples/recovery/committed-timeout.yaml
 uv run --locked toolswap scenario run --manifest examples/recovery/committed-timeout.yaml
 ```
+
+Validation checks the scenario, tool contracts, initial snapshot, and any supplied fault manifest. It prints the run storage path without creating it.
 
 A successful run prints `Outcome: PASS`, state and trace hashes, and an `Artifacts` directory. Run the command a second time to confirm that the hashes are identical.
 
@@ -76,12 +79,18 @@ uv run --locked toolswap contract validate examples/foundation/tool.yaml
 The benchmark can turn executable recovery decisions into supervised fine-tuning records:
 
 ```sh
-uv run --locked \
-  toolswap dataset generate \
-  --manifest examples/benchmark/dataset.yaml
+uv run --locked toolswap data generate --manifest examples/benchmark/dataset.yaml
 ```
 
-The command prints an artifact directory. Its `final/train.jsonl` contains the exported records, while `private/` contains the replay evidence and lineage used to verify them. Rerunning the same command resumes an incomplete job.
+The command prints an artifact directory. Its `final/train.jsonl` contains the exported records, while `private/` contains the resolved job config, replay evidence, and record lineage. Rerun the same command after an interruption to resume from verified checkpoints. Add `--resolve-only` to inspect the effective settings and job path before writing artifacts.
+
+### 6. Train or resume the smoke adapter
+
+With the prepared Apple Silicon inputs from the [smoke training runbook](docs/faults.md#train-the-smoke-adapter), preview the pinned training setup. Remove `--resolve-only` when you intend to start or resume the fit.
+
+```sh
+uv run --locked --extra mlx toolswap train sft --manifest examples/benchmark/smoke-sft-v1.yaml --resolve-only
+```
 
 Larger dataset, release, and model-sizing workflows are documented in [the simulated fault and dataset guide](docs/faults.md).
 
@@ -91,13 +100,14 @@ Larger dataset, release, and model-sizing workflows are documented in [the simul
 | --- | --- |
 | `toolswap config resolve` | Resolve a YAML run configuration to canonical JSON. |
 | `toolswap contract validate` | Validate a versioned YAML tool contract. |
+| `toolswap env validate` | Check a scenario and optional fault manifest without running it. |
 | `toolswap scenario run` | Run a clean or fault-injected local scenario and write evidence. |
 | `toolswap trace verify` | Verify a sealed artifact bundle offline. |
-| `toolswap dataset generate` | Generate or resume verified recovery records. |
+| `toolswap data generate` | Generate or resume verified recovery records. `dataset generate` remains available. |
 | `toolswap dataset audit` | Audit pinned dataset evidence and optionally build a review queue. |
 | `toolswap dataset release` | Publish a reviewed, versioned local dataset release. |
 | `toolswap baseline run` | Measure three policies on paired smoke and validation episodes. |
-| `toolswap train smoke` | Train or resume the smoke adapter and evaluate it on frozen validation cases. |
+| `toolswap train sft` | Train or resume the smoke adapter and evaluate it on frozen validation cases. `train smoke` remains available. |
 | `toolswap train select` | Compare smoke checkpoints and prompts on paired validation cases. |
 | `toolswap train core` | Train and validate the primary adapter on the approved core release. |
 | `toolswap train repair-core` | Evaluate the saved first epoch or opt in to a targeted repair fit. |
@@ -121,6 +131,7 @@ uv run --locked \
 | `1` | The evaluated scenario or quality gate failed, including an intentional safe stop. |
 | `2` | The input or configuration is invalid. |
 | `3` | An I/O, infrastructure, or integrity check failed. |
+| `130` | Data generation or smoke training was interrupted. Rerun the same command to resume. |
 
 ## Run the repository checks
 

@@ -3,8 +3,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from typer.testing import CliRunner
 
-from toolswap.config import InputError
+from toolswap import cli
+from toolswap.config import InputError, parse_yaml_record
 from toolswap.determinism import content_hash
 from toolswap.recovery import dataset, smoke_sft, smoke_training
 from toolswap.recovery.core_release import FrozenReleasePin
@@ -78,12 +80,12 @@ def _rows(count):
     )
 
 
-def _checkpoint(root, rows, step):
+def _checkpoint(root, rows, step, export_hash=EXPORT_HASH):
     prefix = rows[:step]
     tensors = {name: name.encode() + b" pinned tensor" for name in smoke_training.STATE_FILES}
     record = smoke_training.Checkpoint(
         job_hash=JOB_HASH,
-        export_hash=EXPORT_HASH,
+        export_hash=export_hash,
         step=step,
         sequence_hash=smoke_training.sequence_hash(prefix),
         input_tokens=3 * step,
@@ -113,6 +115,50 @@ def test_resume_boundary_fails_closed_on_tampering(tmp_path):
     (finished[-1].path / "optimizer.safetensors").write_bytes(b"corrupt")
     with pytest.raises(ArtifactError, match="checksum differs"):
         smoke_training.checkpoints(tmp_path, JOB_HASH, EXPORT_HASH, rows)
+
+
+def test_train_sft_cli_resolves_and_resumes_without_mlx(tmp_path, monkeypatch):
+    manifest = Path("examples/benchmark/smoke-sft-v1.yaml").resolve()
+    config = parse_yaml_record(manifest, smoke_sft.SmokeConfig)
+    job = SimpleNamespace(root=tmp_path / "smoke", inputs=config, inputs_hash=JOB_HASH, cases=())
+    rows = _rows(64)
+    receipt = smoke_training.ExportReceipt(rows_hash=EXPORT_HASH, eos_token=3)
+    export_hash = content_hash(record_line(receipt))
+    starts = []
+
+    def worker(prepared, stage):
+        assert stage == "fit"
+        checkpoints = smoke_sft._fit_records(prepared, receipt, rows)
+        start = checkpoints[-1].record.step if checkpoints else 0
+        starts.append(start)
+        _checkpoint(prepared.root, rows, start + 32, export_hash)
+        if start == 0:
+            raise KeyboardInterrupt
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "prepare_smoke", lambda *_: job)
+    monkeypatch.setattr(smoke_sft, "prepare", lambda *_: job)
+    monkeypatch.setattr(smoke_sft, "RECORDS", len(rows))
+    monkeypatch.setattr(smoke_sft, "_worker", worker)
+    monkeypatch.setattr(smoke_sft, "_write_inputs", lambda _: None)
+    monkeypatch.setattr(smoke_sft, "_read_inputs", lambda _: (receipt, rows))
+    monkeypatch.setattr(smoke_sft, "_report", lambda *_: config)
+    monkeypatch.setattr(cli, "_print_smoke", lambda _: None)
+
+    runner = CliRunner()
+    args = ["train", "sft", "--manifest", str(manifest)]
+    preview = runner.invoke(cli.app, [*args, "--resolve-only"])
+    assert preview.exit_code == 0, preview.output
+    assert json.loads(preview.stdout)["job_dir"] == "smoke"
+    assert not job.root.exists()
+    first = runner.invoke(cli.app, args)
+    assert first.exit_code == 130, first.output
+    assert "resume" in first.stderr
+    second = runner.invoke(cli.app, args)
+    assert second.exit_code == 0, second.output
+    assert starts == [0, 32]
+    assert (job.root / "adapter/adapters.safetensors").is_file()
+    assert (job.root / "report/manifest.json").is_file()
 
 
 def test_training_rejects_a_shifted_completion_boundary(tmp_path, monkeypatch):

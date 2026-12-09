@@ -10,7 +10,7 @@ def test_readme_links_and_cli_examples(tmp_path: Path) -> None:
     for relative in re.findall(r"\]\(([^)]+\.md)\)", readme):
         assert Path(relative).is_file(), relative
     commands = re.findall(r"^uv run --locked toolswap (.+)$", readme, flags=re.MULTILINE)
-    assert len(commands) == 4
+    assert len(commands) == 6
     for arguments in commands:
         args = [
             str(Path(arg).resolve()) if arg.startswith("examples/") else arg

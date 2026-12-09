@@ -58,14 +58,17 @@ The tests replay the required fixtures in two workspaces and check all eight act
 ## Generate verified SFT records
 
 ```sh
-uv run --locked toolswap dataset generate --manifest examples/benchmark/dataset.yaml
+uv run --locked toolswap data generate --manifest examples/benchmark/dataset.yaml --resolve-only
+uv run --locked toolswap data generate --manifest examples/benchmark/dataset.yaml
 ```
 
 This job exercises the eight required fault fixtures and four hard negatives at seed 0. For each decision, it runs the clean oracle, verifies a reference trace, and replays candidate decisions through the controller from a fresh database. It keeps a label when the action and its outcome match the authored expectations. An intentional handoff or stop remains an incomplete task.
 
 Open `final/train.jsonl` under the printed artifact directory. Each row contains a version, a content-derived record ID, the exact public policy input, and one executable target. For the transient read timeout, the private label contains both verified options and the exported row uses the reference retry. The run bundles, candidate outcomes, and record lineage are under `private/`.
 
-Run the same command again to resume. A manifest can set `shard_count` and pass a zero-based `--shard` to process one partition. The last completed shard publishes the final manifest and checksums. The manifest can also select `case_ids` and `seeds`, or use `namespace: heldout` to generate the held-out catalog in a separate job. Release assignments follow the split policy below.
+The preview prints effective settings and the resolved job directory as JSON. A run saves its exact work plan under `private/config/resolved.json`. After an interruption, exit code `130` confirms that you can rerun the same command to resume from the last verified checkpoint. A manifest can set `shard_count` and pass a zero-based `--shard` to process one partition. The last completed shard publishes the final manifest and checksums. The manifest can also select `case_ids` and `seeds`, or use `namespace: heldout` to generate the held-out catalog in a separate job. Release assignments follow the split policy below.
+
+The CPU smoke run produced 18 records. Resuming after an interrupt at a saved decision checkpoint produced a byte-identical `final/manifest.json` and `final/train.jsonl` compared with an uninterrupted run.
 
 An optional workspace-relative `proposals_file` supplies versioned, precomputed candidates. Each entry under `checkpoints` provides `case_id`, `seed`, zero-based `ordinal`, `request_hash`, and a list of JSON proposal strings in `proposals`. The request hash is recorded in the corresponding private label. The generator evaluates at most eight distinct candidates at each checkpoint.
 
@@ -200,12 +203,15 @@ Use the prepared Qwen3-4B checkpoint and the verified Step 3 and Step 4 bundles
 on Apple Silicon. Run from the repository root.
 
 ```sh
-uv run --locked --extra mlx toolswap train smoke --manifest examples/benchmark/smoke-sft-v1.yaml
+uv run --locked --extra mlx toolswap train sft --manifest examples/benchmark/smoke-sft-v1.yaml --resolve-only
+uv run --locked --extra mlx toolswap train sft --manifest examples/benchmark/smoke-sft-v1.yaml
 ```
 
-The runner encodes the 320 approved training records, scores only completion
-tokens including EOS, and saves the adapter, Adam state, and training cursor
-every 32 updates. Rerun the same command after an interruption. Use
+The preview verifies the pinned inputs and prints the fit settings and run
+directory without starting a worker. The runner encodes the 320 approved training
+records, scores only completion tokens including EOS, and saves the adapter, Adam state, and training cursor
+every 32 updates. An interruption returns exit code `130`. Rerun the same
+command, including any `--artifacts-dir` override, to resume. Use
 `--artifacts-dir` with a separate workspace-relative directory for an
 independent fit with the same recipe.
 
@@ -216,7 +222,7 @@ peak memory. The gate requires at least 99% valid decisions, zero unsafe
 executions or duplicate effects, and peak MLX memory within 28 GB. A failed
 gate still publishes its report and returns exit status 1.
 
-Set `RUN_DIR` to the directory printed by `train smoke`. Regrade the saved traces
+Set `RUN_DIR` to the directory printed on the `Smoke SFT` line. Regrade the saved traces
 and check the inputs, adapter, checkpoints, and report offline.
 
 ```sh
@@ -252,6 +258,8 @@ checksum, the final adapter bytes, and all ten validation trace hashes.
 - The clean run under `artifacts/sft-smoke/` has report SHA-256 `2982d696e251c4b19dcf700299e3a058169be08d1e5c8d953dce36103e248bda`.
 - The resumed run under `artifacts/sft-smoke-resume/` has report SHA-256 `db5a887e0a24ed7f8e36da7d5db977c90af6d3829d5ed0443574fdc9818e5510`.
 - Adapter SHA-256 is `7428a642a2e336718bd50c4c54d63742466890891847b97efdadb0be0dce1e9b`
+
+The release CLI reopened both completed runs with training and evaluation workers disabled. Each returned its original report digest and passed offline verification.
 
 ## Select, train, and validate the core adapter
 

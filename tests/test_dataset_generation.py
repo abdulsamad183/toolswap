@@ -199,6 +199,47 @@ class Interrupted(BaseException):
     pass
 
 
+def test_data_cli_resolves_and_resumes_the_documented_smoke(tmp_path, monkeypatch):
+    uninterrupted = tmp_path / "uninterrupted"
+    resumed = tmp_path / "resumed"
+    uninterrupted.mkdir()
+    resumed.mkdir()
+    args = ["data", "generate", "--manifest", str(EXAMPLE)]
+    runner = CliRunner()
+    monkeypatch.chdir(uninterrupted)
+    direct = runner.invoke(app, args)
+    assert direct.exit_code == 0, direct.output
+
+    monkeypatch.chdir(resumed)
+    preview = runner.invoke(app, [*args, "--resolve-only"])
+    assert preview.exit_code == 0, preview.output
+    resolved = json.loads(preview.stdout)
+    assert resolved["config"]["seeds"] == [0]
+    assert resolved["config"]["shard_count"] == 1 and resolved["shard"] is None
+    assert not list(resumed.iterdir())
+
+    def interrupt_after_checkpoint(path, value):
+        write_checkpoint(path, value)
+        if isinstance(value, DecisionCheckpoint):
+            raise KeyboardInterrupt
+
+    write_checkpoint = dataset._write_checkpoint
+    with monkeypatch.context() as patch:
+        patch.setattr(dataset, "_write_checkpoint", interrupt_after_checkpoint)
+        stopped = runner.invoke(app, args)
+    assert stopped.exit_code == 130, stopped.output
+    assert "resume checkpoints" in stopped.stderr
+    job_dir = Path(resolved["job_dir"])
+    assert f"Artifacts: {job_dir}" in stopped.stdout
+    assert not (job_dir / "final").exists()
+
+    finished = runner.invoke(app, args)
+    assert finished.exit_code == 0, finished.output
+    for name in ("manifest.json", "train.jsonl"):
+        target = job_dir / "final" / name
+        assert target.read_bytes() == (uninterrupted / target).read_bytes()
+
+
 @pytest.mark.parametrize("boundary", ["clean", "candidate_bundle", "record"])
 def test_resume_reuses_completed_work(tmp_path, monkeypatch, boundary):
     config = {

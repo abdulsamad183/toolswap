@@ -10,12 +10,53 @@ from toolswap.cli import app
 from toolswap.config import parse_yaml_record
 from toolswap.contracts import Event, ToolContract
 from toolswap.determinism import canonical_json, content_hash
+from toolswap.service_tools import ToolRegistry
+from toolswap.state import StateStore
 
 MANIFEST = Path("examples/feasibility/run.yaml").resolve()
 
 
 def _run(path: Path = MANIFEST):
     return CliRunner().invoke(app, ["scenario", "run", "--manifest", str(path)])
+
+
+@pytest.mark.parametrize(
+    ("manifest", "fault"),
+    [
+        ("examples/feasibility/run.yaml", None),
+        ("examples/m1/replacement.yaml", None),
+        ("examples/benchmark/clean-oracle.yaml", None),
+        ("examples/recovery/committed-timeout.yaml", None),
+        ("examples/faults/read.yaml", "examples/faults/read-timeout.yaml"),
+    ],
+)
+def test_environment_validation_does_not_dispatch_or_write(tmp_path, monkeypatch, manifest, fault):
+    args = ["--manifest", str(Path(manifest).resolve())]
+    if fault:
+        args.extend(["--fault-manifest", str(Path(fault).resolve())])
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("preflight must not dispatch or initialize SQLite")
+
+    monkeypatch.setattr(StateStore, "reset", unexpected)
+    monkeypatch.setattr(ToolRegistry, "invoke", unexpected)
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(app, ["env", "validate", *args])
+    assert result.exit_code == 0, result.output
+    assert result.stdout == "Validation: PASS\nRun storage: artifacts/runs\n"
+    assert not list(tmp_path.iterdir())
+
+
+def test_preflight_and_execution_reject_incompatible_fault(tmp_path, monkeypatch):
+    manifest = Path("examples/faults/ordered-write.yaml").resolve()
+    fault = Path("examples/faults/read-timeout.yaml").resolve()
+    monkeypatch.chdir(tmp_path)
+    args = ["--manifest", str(manifest), "--fault-manifest", str(fault)]
+    for command in (["env", "validate"], ["scenario", "run"]):
+        result = CliRunner().invoke(app, [*command, *args])
+        assert result.exit_code == 2, result.output
+        assert "scenario" in result.stderr.lower()
+        assert not list(tmp_path.iterdir())
 
 
 def test_two_independent_runs_have_identical_artifacts(tmp_path: Path) -> None:

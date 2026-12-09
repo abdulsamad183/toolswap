@@ -181,6 +181,17 @@ class GenerationResult:
     record_count: int
 
 
+@dataclass(frozen=True)
+class PreparedGeneration:
+    config: DatasetConfig
+    root: Path
+    units: tuple[Unit, ...]
+    work_hash: ContentHash
+    shard: int | None
+    tokenizer_dir: Path | None
+    tokenizer: SmokeTokenizer | None
+
+
 def _checked(path: Path) -> Path:
     if path.resolve() != path:
         raise ArtifactError("dataset artifact must be within its canonical directory")
@@ -649,14 +660,14 @@ def _run_partition(
     return results
 
 
-def generate_dataset(
+def prepare_generation(
     manifest: Path,
     workspace: Path,
     fixtures: Path,
     *,
     shard: int | None = None,
     tokenizer_dir: Path | None = None,
-) -> GenerationResult:
+) -> PreparedGeneration:
     config = parse_yaml_record(manifest, DatasetConfig)
     if shard is not None and not 0 <= shard < config.shard_count:
         raise InputError("shard index is outside the configured zero-based range")
@@ -664,19 +675,25 @@ def generate_dataset(
     relative, artifact_root = scoped_path(workspace, config.artifacts_dir)
     if workspace / relative != artifact_root:
         raise InputError("dataset artifact directory must use a canonical workspace path")
-    tokenizer = (
-        load_smoke_tokenizer(tokenizer_dir or workspace / TOKENIZER_DIRECTORY)
+    tokenizer_dir = (
+        (tokenizer_dir or workspace / TOKENIZER_DIRECTORY).absolute()
         if config.catalog in (SMOKE_CATALOG, CORE_CATALOG)
         else None
     )
+    tokenizer = load_smoke_tokenizer(tokenizer_dir) if tokenizer_dir is not None else None
     units, work_hash = _resolve_units(config, workspace, fixtures)
     job_id = stable_id("dataset", 0, DATASET_FORMAT, work_hash, config.shard_count)
     root = _checked(artifact_root / config.namespace / job_id)
+    return PreparedGeneration(config, root, units, work_hash, shard, tokenizer_dir, tokenizer)
+
+
+def run_generation(job: PreparedGeneration, fixtures: Path) -> GenerationResult:
+    config, root, units = job.config, job.root, job.units
     publish_artifacts(_checked(root / "private" / "config"), _resolved_config(config, units))
     partitions = _partition_units(units, config.shard_count)
     shards = root / "private" / "shards"
     completed: dict[int, tuple[UnitResult, ...]] = {}
-    indices = range(config.shard_count) if shard is None else (shard,)
+    indices = range(config.shard_count) if job.shard is None else (job.shard,)
     for index in indices:
         with _locked(root / "private" / "locks" / f"shard-{index}"):
             completed[index] = _run_partition(root, fixtures, index, partitions[index])
@@ -689,10 +706,24 @@ def generate_dataset(
     return _merge(
         root,
         config,
-        work_hash,
+        job.work_hash,
         tuple(result for group in completed.values() for result in group),
-        tokenizer=tokenizer,
+        tokenizer=job.tokenizer,
     )
+
+
+def generate_dataset(
+    manifest: Path,
+    workspace: Path,
+    fixtures: Path,
+    *,
+    shard: int | None = None,
+    tokenizer_dir: Path | None = None,
+) -> GenerationResult:
+    job = prepare_generation(
+        manifest, workspace, fixtures, shard=shard, tokenizer_dir=tokenizer_dir
+    )
+    return run_generation(job, fixtures)
 
 
 def verify_smoke_dataset(run_dir: Path, fixtures: Path, tokenizer_dir: Path) -> GenerationResult:

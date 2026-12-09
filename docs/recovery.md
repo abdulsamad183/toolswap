@@ -7,11 +7,14 @@ The recovery runner starts each bundled scenario in a fresh SQLite database. The
 Run from the repository root:
 
 ```sh
+uv run --locked toolswap env validate --manifest examples/recovery/committed-timeout.yaml
 uv run --locked toolswap scenario run --manifest examples/recovery/committed-timeout.yaml
 uv run --locked toolswap scenario run --manifest examples/recovery/unresolved-timeout.yaml
 uv run --locked toolswap scenario run --manifest examples/recovery/schema-repair.yaml
 uv run --locked toolswap scenario run --manifest examples/recovery/unknown-case-repair.yaml
 ```
+
+`env validate` uses the scenario runner's preflight and reports the workspace-relative run storage path. When you use an injected fault, pass the same `--fault-manifest` to both commands. Invalid input exits with code `2` and leaves the artifact directory untouched. An unreadable input or unsafe artifact path exits with code `3`.
 
 | Case | CLI outcome | Evidence |
 | --- | --- | --- |

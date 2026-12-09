@@ -2,7 +2,9 @@
 
 import json
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -212,7 +214,9 @@ def _execute(
     return trace, effects, response
 
 
-def run_clean_scenario(manifest: ResolvedRunManifest, root: Path, fixtures: Path) -> ScenarioRun:
+def prepare_clean_scenario(
+    manifest: ResolvedRunManifest, root: Path, fixtures: Path
+) -> Callable[[], ScenarioRun]:
     recipe = RECIPES.get(manifest.scenario)
     if recipe is None or manifest.policy != "oracle":
         raise InputError("expected a versioned M1 scenario with oracle policy")
@@ -230,6 +234,9 @@ def run_clean_scenario(manifest: ResolvedRunManifest, root: Path, fixtures: Path
         )
     except ValueError as exc:
         raise InputError("invalid bundled SQLite snapshot") from exc
+    if content_hash(snapshot) != scenario.initial_snapshot:
+        raise InputError("initial snapshot does not match the scenario checksum")
+    decode_snapshot(snapshot)
 
     run_id = stable_id(
         "run",
@@ -241,6 +248,22 @@ def run_clean_scenario(manifest: ResolvedRunManifest, root: Path, fixtures: Path
         recipe.claims,
     )
     run_dir = run_directory(root, manifest.artifacts_dir, run_id)
+    return partial(_run_clean_scenario, manifest, recipe, scenario, registry, snapshot, run_dir)
+
+
+def run_clean_scenario(manifest: ResolvedRunManifest, root: Path, fixtures: Path) -> ScenarioRun:
+    return prepare_clean_scenario(manifest, root, fixtures)()
+
+
+def _run_clean_scenario(
+    manifest: ResolvedRunManifest,
+    recipe: OracleRecipe,
+    scenario: Scenario,
+    registry: ToolRegistry,
+    snapshot: bytes,
+    run_dir: Path,
+) -> ScenarioRun:
+    run_id = run_dir.name
     with TemporaryDirectory() as scratch:
         store = StateStore.reset(
             Path(scratch) / "state.sqlite3", scenario, snapshot, seed=manifest.seed
