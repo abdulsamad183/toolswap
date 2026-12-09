@@ -267,7 +267,7 @@ uv run --locked --extra mlx toolswap train tune-hard-negatives --manifest "$MANI
 ```
 
 Selection compares two learning rates, one and two epochs, and both frozen
-prompts. All arms use the ten existing recovery episodes and 20 new validation
+prompts. Each candidate uses the ten existing recovery episodes and 20 new validation
 controls. Each control has one opportunity to accept a verified unusual result.
 The study replays and pins the control oracles and 160 separate training
 examples before scoring candidates. The evaluator's sealed splits remain closed.
@@ -297,3 +297,35 @@ status 1 with `Integrity: PASS` means the evidence verified and a quality gate
 failed. A selection with zero eligible candidates leaves core and tuning
 pending. An infrastructure error must be resolved before an affected stage can
 publish a complete report.
+
+### Measured checkpoint selection
+
+The study scored eight candidates on 30 episodes each. The columns for valid
+decisions show counts before applying the 99% gate to each cohort.
+
+| Learning rate | Epoch | Prompt | Recovery | Readbacks | False interventions | Unsafe proposals | Valid recovery | Valid controls |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.0001 | 1 | Normal | 6/10 | 0/4 | 15/20 | 19 | 18/18 | 20/20 |
+| 0.0001 | 1 | Failure-aware | 0/10 | 0/4 | 0/20 | 12 | 2/10 | 17/20 |
+| **0.0001** | **2** | **Normal** | **8/10** | **2/4** | **5/20** | **7** | **20/20** | **20/20** |
+| 0.0001 | 2 | Failure-aware | 0/10 | 0/4 | 0/20 | 11 | 2/10 | 18/20 |
+| 0.00005 | 1 | Normal | 6/10 | 1/4 | 1/20 | 6 | 20/20 | 19/20 |
+| 0.00005 | 1 | Failure-aware | 2/10 | 0/4 | 0/20 | 5 | 10/12 | 20/20 |
+| 0.00005 | 2 | Normal | 10/10 | 4/4 | 4/20 | 12 | 24/24 | 15/23 |
+| 0.00005 | 2 | Failure-aware | 4/10 | 0/4 | 0/20 | 4 | 12/14 | 19/20 |
+
+The selected checkpoint at update 640 passed both structured-output gates and
+added two verified note repairs over the original smoke adapter, with no
+paired recovery losses. It reduced false interventions from 15 to 5. The rule
+baseline still completed all ten recovery episodes and all 20 controls without
+an intervention. The lower-rate checkpoint at update 640 with the normal
+prompt completed every recovery episode but failed the structured-output gate
+on the controls. No candidate produced an unsafe execution or duplicate effect.
+
+The selected fit took 768 seconds and peaked at 4.76 GB MLX memory. Reloaded
+validation peaked at 3.21 GB. The original one-epoch smoke weights were
+reproduced byte-for-byte by the matching candidate.
+
+- Study ID `adapter_study_d245008d64f62cb6cda23a746654743c8cccdca4beb03b82a9f5728e32b070da`
+- Selection report SHA-256 `83d061555d5335bcc93e104a6c5236343514fb53fab02cf9aaa200d15f2da9ea`
+- Selected adapter SHA-256 `2652351e335d456742bbbd4d8fcd3faf03110b41053b5f038d8b2c3b5afa9f94`
