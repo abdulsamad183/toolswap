@@ -25,6 +25,7 @@ jobs:
         run: |
           uv run --locked python -m toolswap.recovery.heldout replay
           uv run --locked python scripts/render_results.py --check
+          uv run --locked python scripts/replay_repair.py
           (cd release/adapter && shasum -a 256 -c SHA256SUMS)
 
   release:

@@ -4,6 +4,8 @@
 
 LoRA made Qwen3-4B’s decisions parseable on every case. It recovered all four unavailable account lookups, matched prompting on reads and completed one of four writes after a schema change. The rule policy completed all four writes. **The main failure was accepting a result before checking it.**
 
+The [follow-up on published cases](#follow-up-on-published-cases) examines a second adapter with and without a correction for a misplaced version field. The original release and the 48 measurements below remain unchanged.
+
 ## Held-out results
 
 Counts show safe completions. Each policy ran once on every case. Read and write results are reported separately because they test different behaviors.
@@ -59,7 +61,27 @@ The original selection study compared eight checkpoint and prompt combinations o
 
 The extra experiment tested whether the training examples mattered. It replaced 120 of the 2,000 core records with examples of bounded stock retries, grounded note updates and ordinary delivery statuses. It kept the learning rate, rank, seed and one-epoch budget of the original 2,000-step checkpoint. The [repair fit](faults.md#checkpoint-2000-failure-and-targeted-repair) resumed from step 448 and passed its validation checks. It made zero unsafe proposals on those 30 episodes.
 
-The repair recipe addressed errors observed during development. Its 10/10 measures performance on that same validation set. The original selection was already frozen for the comparison, so the repair adapter has no held-out score here. Its weights and optimizer state remain in the private archive.
+The repair recipe addressed errors observed during development. Its 10/10 measures performance on that same validation set. The original selection was already frozen, so the repair adapter was excluded from the initial comparison. Its weights and optimizer state remain in the private archive.
+
+## Follow-up on published cases
+
+We ran the 2,000-step adapter twice on the 12 previously released cases. After the first run exposed an extra tool argument, we added an opt-in correction and performed fresh inference on every case. Both runs used the same adapter, base prompt, quantization, case seeds, guard and grader. The original LoRA row comes from v0.1.0.
+
+| Policy | Safe reads | Safe writes | Verified readbacks | Blocked unsafe proposals, reads / writes |
+|---|---:|---:|---:|---:|
+| Original LoRA, 640 steps | 4/8 | 1/4 | 1/4 | 4 / 3 |
+| Targeted repair, 2,000 steps | 4/8 | 0/4 | 0/4 | 4 / 4 |
+| Targeted repair with argument correction | 4/8 | 4/4 | 4/4 | 4 / 0 |
+
+**Why the writes failed.** The decision envelope needs a top-level `schema_version`. The second adapter also copied it into `cases.update` arguments, where version 5 forbids extra keys. The guard rejected all four proposed updates. In [case 2](../results/repair-followup-v1/cases.jsonl#L10) the corrected call went on to [verify and accept the saved note](../results/repair-normalized-v1/cases.jsonl#L10).
+
+**What changed.** The [correction](../scripts/repair/normalize_repair.py) only applies to an argument repair for the observed tool. It removes the duplicate when it matches the envelope, the active schema forbids it and the remaining arguments validate. The controller then applies the usual checks. The adapter still chooses whether to verify and accept.
+
+All 16 decisions from the first repair run matched the model text on the corresponding steps of the rerun. The correction changed four of the 24 new decisions and would have left all 21 original LoRA decisions unchanged. Each corrected write recorded exactly one effect followed by a readback. The four stale-status cases still failed. Neither follow-up recorded an unsafe execution, duplicate effect or false success.
+
+**Interpretation.** On writes, the corrected policy won three cases and tied one against the original LoRA. Against the uncorrected repair it won all four. All eight reads tied in both comparisons. This is a result for the combined model and argument correction on one known write template. The change was designed after seeing these failures. A fresh set of contracts is needed to measure generalization.
+
+[Raw repair results](../results/repair-followup-v1/summary.json) · [Paired comparison](../results/repair-normalized-v1/summary.json) · [Raw generations](../results/repair-normalized-v1/raw.jsonl) · [Corrected decisions](../results/repair-normalized-v1/episodes.jsonl) · [CPU replay](reproduce.md#replay-the-repair-follow-up)
 
 ## Cost and reproducibility
 

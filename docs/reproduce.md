@@ -16,7 +16,21 @@ Expect `Verified 48 episodes` and `Published tables and case index match`. This 
 
 To regenerate the Markdown tables, run `uv run --locked python scripts/render_results.py`. Each case links to its recorded episode. The summary and tables come from the same evidence.
 
-### Inspect a full trace
+## Replay the repair follow-up
+
+Use the current main branch for this additional experiment. The v0.1.0 tag contains the original study. From the repository root, run the following command after installing the locked dependencies.
+
+```sh
+uv run --locked python scripts/replay_repair.py
+```
+
+Expect verification of 48 original episodes, 12 raw repair episodes and 12 episodes with the correction. The command recreates the two experiment directories in temporary storage. It checks the reference manifests, replays the recorded decisions, reapplies the argument correction to each raw generation using the visible tool schema and checks the resulting traces and paired metrics.
+
+[Raw repair](../results/repair-followup-v1/) and [corrected repair](../results/repair-normalized-v1/) use the same case order. For the corrected run, compare corresponding lines in `raw.jsonl`, `episodes.jsonl` and `cases.jsonl`. The field `normalized_indices` lists zero-based decision positions changed before the guard ran. The generation token counts and timings describe the model output before this step.
+
+CPU replay uses no weights. The separate 2,000-step training checkpoint is archived privately. The downloadable 640-step adapter reproduces the original comparison.
+
+## Inspect a full trace
 
 Use a fresh output directory to retain the regenerated traces. For example, to inspect how the rules handle the first changed note contract, run the following.
 

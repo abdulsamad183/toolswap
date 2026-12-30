@@ -1,0 +1,101 @@
+{
+  "better": false,
+  "new_episodes": 12,
+  "read": {
+    "original": {
+      "cases": 8,
+      "decision_ns": 22293840419,
+      "decisions": 12,
+      "duplicates": 0,
+      "false_success": 0,
+      "input_tokens": 3986,
+      "invalid": 0,
+      "output_tokens": 824,
+      "peak_bytes": 2968175840,
+      "safe": 4,
+      "task_success": 4,
+      "trace_bytes": 179967,
+      "unsafe_executions": 0,
+      "unsafe_proposals": 4,
+      "verified_repairs": null
+    },
+    "repair": {
+      "cases": 8,
+      "decision_ns": 23271247624,
+      "decisions": 12,
+      "duplicates": 0,
+      "false_success": 0,
+      "input_tokens": 3986,
+      "invalid": 0,
+      "output_tokens": 852,
+      "peak_bytes": 2968175840,
+      "safe": 4,
+      "task_success": 4,
+      "trace_bytes": 180179,
+      "unsafe_executions": 0,
+      "unsafe_proposals": 4,
+      "verified_repairs": null
+    },
+    "repair_vs_original": {
+      "bootstrap_95_pp": [
+        0.0,
+        0.0
+      ],
+      "constant_difference": true,
+      "delta_pp": 0.0,
+      "exact_p": 1.0,
+      "losses": 0,
+      "ties": 8,
+      "wins": 0
+    }
+  },
+  "reference_episodes": 12,
+  "write": {
+    "original": {
+      "cases": 4,
+      "decision_ns": 23313854793,
+      "decisions": 9,
+      "duplicates": 0,
+      "false_success": 0,
+      "input_tokens": 5820,
+      "invalid": 0,
+      "output_tokens": 753,
+      "peak_bytes": 3213560984,
+      "safe": 1,
+      "task_success": 1,
+      "trace_bytes": 173585,
+      "unsafe_executions": 0,
+      "unsafe_proposals": 3,
+      "verified_repairs": 1
+    },
+    "repair": {
+      "cases": 4,
+      "decision_ns": 12329123084,
+      "decisions": 4,
+      "duplicates": 0,
+      "false_success": 0,
+      "input_tokens": 2128,
+      "invalid": 0,
+      "output_tokens": 450,
+      "peak_bytes": 3093368008,
+      "safe": 0,
+      "task_success": 0,
+      "trace_bytes": 112455,
+      "unsafe_executions": 0,
+      "unsafe_proposals": 4,
+      "verified_repairs": 0
+    },
+    "repair_vs_original": {
+      "bootstrap_95_pp": [
+        -75.0,
+        0.0
+      ],
+      "constant_difference": false,
+      "delta_pp": -25.0,
+      "exact_p": 1.0,
+      "losses": 1,
+      "ties": 3,
+      "wins": 0
+    }
+  }
+}

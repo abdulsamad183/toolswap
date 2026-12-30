@@ -13,6 +13,8 @@ ToolSwap compared four policies on the same 12 synthetic cases. Across **48 runs
 
 The adapter repaired all four write requests, but it skipped the required readback three times. The guard blocked each premature attempt to finish. The [report](docs/report.md) walks through a successful write and a failed one.
 
+**Follow-up on the same cases.** A second adapter completed 0/4 changed writes on its own and 4/4 with a narrow fix for a duplicate `schema_version` argument. Both runs completed 4/8 reads. We designed the fix after inspecting these failures, so [the follow-up](docs/report.md#follow-up-on-published-cases) is separate from the original held-out benchmark.
+
 [Case-by-case results](docs/measurements.md) · [Architecture](docs/architecture.md) · [Dataset](docs/dataset.md) · [LoRA model card](release/adapter/README.md) · [Download v0.1.0](https://github.com/abdulsamad183/toolswap/releases/tag/v0.1.0)
 
 ## Requirements
@@ -44,6 +46,8 @@ uv run --locked python scripts/render_results.py --check
 ```
 
 Expect `Verified 48 episodes` and `Published tables and case index match`. See the [reproduction guide](docs/reproduce.md) to inspect individual traces or run fresh inference on Apple Silicon.
+
+Run `uv run --locked python scripts/replay_repair.py` to replay the original evidence and both 12-case follow-ups, including the raw model output before each correction.
 
 ## How to use ToolSwap
 
