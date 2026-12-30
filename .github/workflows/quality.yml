@@ -3,6 +3,7 @@ name: Quality
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -27,26 +28,47 @@ jobs:
           (cd release/adapter && shasum -a 256 -c SHA256SUMS)
 
   release:
-    if: github.event_name == 'push' && github.ref == 'refs/tags/v0.1.0'
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/tags/v0.1.0' || github.ref == 'refs/heads/main')
     needs: quality
     runs-on: ubuntu-latest
+    concurrency: publish-v0.1.0
+    env:
+      RELEASE_TAG: v0.1.0
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - name: Check for an unpublished tag matching the tested tree
+        id: eligible
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ref="refs/tags/$RELEASE_TAG"
+          git show-ref --verify --quiet "$ref" || exit 0
+          git merge-base --is-ancestor "$ref" HEAD || exit 0
+          # Permit a workflow-only retry after a hosted runner cancellation.
+          git diff --quiet "$ref" HEAD -- . ':(exclude).github/workflows/quality.yml' || exit 0
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release already published."
+            exit 0
+          fi
+          echo "publish=true" >> "$GITHUB_OUTPUT"
       - name: Package the selected adapter and public study
+        if: steps.eligible.outputs.publish == 'true'
         run: |
           (cd release/adapter && sha256sum -c SHA256SUMS && zip -X ../../toolswap-lora.zip LICENSE README.md adapters.safetensors adapter_config.json SHA256SUMS)
           (cd results/heldout-v1 && sha256sum -c SHA256SUMS)
           zip -X toolswap-results.zip results/heldout-v1/* results/validation.json docs/{report,measurements,reproduce,dataset,architecture,faults}.md release/adapter/README.md LICENSE
           sha256sum toolswap-lora.zip toolswap-results.zip > SHA256SUMS
       - name: Publish tagged results and weights
+        if: steps.eligible.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --verify-tag \
+          gh release create "$RELEASE_TAG" --verify-tag \
             --title "ToolSwap v0.1.0 — Recovery benchmark" \
-            --notes "48 paired runs on 12 synthetic cases. [Study report]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/report.md) · [Offline replay and MLX instructions]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/reproduce.md). The adapter requires the pinned Qwen3-4B base model." \
+            --notes "48 paired runs on 12 synthetic cases. [Study report]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$RELEASE_TAG/docs/report.md) · [Offline replay and MLX instructions]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$RELEASE_TAG/docs/reproduce.md). The adapter requires the pinned Qwen3-4B base model." \
             toolswap-lora.zip toolswap-results.zip SHA256SUMS
