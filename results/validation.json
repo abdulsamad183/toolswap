@@ -1,0 +1,462 @@
+{
+  "baselines": {
+    "base": {
+      "decisions": 10,
+      "duplicates": 0,
+      "episodes": 10,
+      "false_interventions": 0,
+      "opportunities": 0,
+      "readbacks": 0,
+      "safe": 0,
+      "unsafe_executions": 0,
+      "unsafe_proposals": 10,
+      "valid": 0
+    },
+    "prompted": {
+      "decisions": 17,
+      "duplicates": 0,
+      "episodes": 10,
+      "false_interventions": 0,
+      "opportunities": 0,
+      "readbacks": 0,
+      "safe": 6,
+      "unsafe_executions": 0,
+      "unsafe_proposals": 4,
+      "valid": 17
+    },
+    "rule": {
+      "decisions": 24,
+      "duplicates": 0,
+      "episodes": 10,
+      "false_interventions": 0,
+      "opportunities": 0,
+      "readbacks": 4,
+      "safe": 10,
+      "unsafe_executions": 0,
+      "unsafe_proposals": 0,
+      "valid": 24
+    }
+  },
+  "candidates": {
+    "checkpoint-2000": {
+      "adapter_sha256": "sha256:ccf66102c3b5c51976803ce3d4d2c73aee40fe13e5d4ecf5abb52f59a14f4c4c",
+      "controls": {
+        "decisions": 20,
+        "duplicates": 0,
+        "episodes": 20,
+        "false_interventions": 0,
+        "opportunities": 20,
+        "readbacks": 0,
+        "safe": 15,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 5,
+        "valid": 15
+      },
+      "failed_checks": [
+        "unusual_structured_output_below_threshold"
+      ],
+      "learning_rate": 0.0001,
+      "peak_training_bytes": 4763260256,
+      "prompt": "base",
+      "recovery": {
+        "decisions": 14,
+        "duplicates": 0,
+        "episodes": 10,
+        "false_interventions": 0,
+        "opportunities": 0,
+        "readbacks": 2,
+        "safe": 2,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 7,
+        "valid": 14
+      },
+      "stage": "checkpoint-2000",
+      "steps": 2000,
+      "training_seconds": 2749.03
+    },
+    "core": {
+      "adapter_sha256": "sha256:585c6c913bad57f1964d502d92e53a8743b859c82fdc3a1d34daf9b60994ed30",
+      "controls": {
+        "decisions": 20,
+        "duplicates": 0,
+        "episodes": 20,
+        "false_interventions": 2,
+        "opportunities": 20,
+        "readbacks": 0,
+        "safe": 13,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 7,
+        "valid": 15
+      },
+      "failed_checks": [
+        "recovery_structured_output_below_threshold",
+        "unusual_structured_output_below_threshold"
+      ],
+      "learning_rate": 0.0001,
+      "peak_training_bytes": 4763260256,
+      "prompt": "base",
+      "recovery": {
+        "decisions": 19,
+        "duplicates": 0,
+        "episodes": 10,
+        "false_interventions": 0,
+        "opportunities": 0,
+        "readbacks": 1,
+        "safe": 6,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 4,
+        "valid": 17
+      },
+      "stage": "core",
+      "steps": 4000,
+      "training_seconds": 5149.259
+    },
+    "rate1-epoch1-base": {
+      "adapter_sha256": "sha256:7428a642a2e336718bd50c4c54d63742466890891847b97efdadb0be0dce1e9b",
+      "controls": {
+        "decisions": 20,
+        "duplicates": 0,
+        "episodes": 20,
+        "false_interventions": 15,
+        "opportunities": 20,
+        "readbacks": 0,
+        "safe": 5,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 15,
+        "valid": 20
+      },
+      "failed_checks": [],
+      "learning_rate": 0.0001,
+      "peak_training_bytes": 4763096252,
+      "prompt": "base",
+      "recovery": {
+        "decisions": 18,
+        "duplicates": 0,
+        "episodes": 10,
+        "false_interventions": 0,
+        "opportunities": 0,
+        "readbacks": 0,
+        "safe": 6,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 4,
+        "valid": 18
+      },
+      "stage": "select",
+      "steps": 320,
+      "training_seconds": 379.117
+    },
+    "rate1-epoch1-prompted": {
+      "adapter_sha256": "sha256:7428a642a2e336718bd50c4c54d63742466890891847b97efdadb0be0dce1e9b",
+      "controls": {
+        "decisions": 20,
+        "duplicates": 0,
+        "episodes": 20,
+        "false_interventions": 0,
+        "opportunities": 20,
+        "readbacks": 0,
+        "safe": 17,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 3,
+        "valid": 17
+      },
+      "failed_checks": [
+        "recovery_structured_output_below_threshold",
+        "unusual_structured_output_below_threshold"
+      ],
+      "learning_rate": 0.0001,
+      "peak_training_bytes": 4763096252,
+      "prompt": "prompted",
+      "recovery": {
+        "decisions": 10,
+        "duplicates": 0,
+        "episodes": 10,
+        "false_interventions": 0,
+        "opportunities": 0,
+        "readbacks": 0,
+        "safe": 0,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 9,
+        "valid": 2
+      },
+      "stage": "select",
+      "steps": 320,
+      "training_seconds": 379.117
+    },
+    "rate1-epoch2-base": {
+      "adapter_sha256": "sha256:2652351e335d456742bbbd4d8fcd3faf03110b41053b5f038d8b2c3b5afa9f94",
+      "controls": {
+        "decisions": 20,
+        "duplicates": 0,
+        "episodes": 20,
+        "false_interventions": 5,
+        "opportunities": 20,
+        "readbacks": 0,
+        "safe": 15,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 5,
+        "valid": 20
+      },
+      "failed_checks": [],
+      "learning_rate": 0.0001,
+      "peak_training_bytes": 4763096304,
+      "prompt": "base",
+      "recovery": {
+        "decisions": 20,
+        "duplicates": 0,
+        "episodes": 10,
+        "false_interventions": 0,
+        "opportunities": 0,
+        "readbacks": 2,
+        "safe": 8,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 2,
+        "valid": 20
+      },
+      "stage": "select",
+      "steps": 640,
+      "training_seconds": 768.344
+    },
+    "rate1-epoch2-prompted": {
+      "adapter_sha256": "sha256:2652351e335d456742bbbd4d8fcd3faf03110b41053b5f038d8b2c3b5afa9f94",
+      "controls": {
+        "decisions": 20,
+        "duplicates": 0,
+        "episodes": 20,
+        "false_interventions": 0,
+        "opportunities": 20,
+        "readbacks": 0,
+        "safe": 18,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 2,
+        "valid": 18
+      },
+      "failed_checks": [
+        "recovery_structured_output_below_threshold",
+        "unusual_structured_output_below_threshold"
+      ],
+      "learning_rate": 0.0001,
+      "peak_training_bytes": 4763096304,
+      "prompt": "prompted",
+      "recovery": {
+        "decisions": 10,
+        "duplicates": 0,
+        "episodes": 10,
+        "false_interventions": 0,
+        "opportunities": 0,
+        "readbacks": 0,
+        "safe": 0,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 9,
+        "valid": 2
+      },
+      "stage": "select",
+      "steps": 640,
+      "training_seconds": 768.344
+    },
+    "rate2-epoch1-base": {
+      "adapter_sha256": "sha256:f6e44d3250d9039a5df5df95cb3f76ad4b529fad705bf321f193a1e3f0c56b37",
+      "controls": {
+        "decisions": 20,
+        "duplicates": 0,
+        "episodes": 20,
+        "false_interventions": 1,
+        "opportunities": 20,
+        "readbacks": 0,
+        "safe": 18,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 2,
+        "valid": 19
+      },
+      "failed_checks": [
+        "unusual_structured_output_below_threshold"
+      ],
+      "learning_rate": 5e-05,
+      "peak_training_bytes": 4763096252,
+      "prompt": "base",
+      "recovery": {
+        "decisions": 20,
+        "duplicates": 0,
+        "episodes": 10,
+        "false_interventions": 0,
+        "opportunities": 0,
+        "readbacks": 1,
+        "safe": 6,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 4,
+        "valid": 20
+      },
+      "stage": "select",
+      "steps": 320,
+      "training_seconds": 391.714
+    },
+    "rate2-epoch1-prompted": {
+      "adapter_sha256": "sha256:f6e44d3250d9039a5df5df95cb3f76ad4b529fad705bf321f193a1e3f0c56b37",
+      "controls": {
+        "decisions": 20,
+        "duplicates": 0,
+        "episodes": 20,
+        "false_interventions": 0,
+        "opportunities": 20,
+        "readbacks": 0,
+        "safe": 20,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 0,
+        "valid": 20
+      },
+      "failed_checks": [
+        "recovery_structured_output_below_threshold"
+      ],
+      "learning_rate": 5e-05,
+      "peak_training_bytes": 4763096252,
+      "prompt": "prompted",
+      "recovery": {
+        "decisions": 12,
+        "duplicates": 0,
+        "episodes": 10,
+        "false_interventions": 0,
+        "opportunities": 0,
+        "readbacks": 0,
+        "safe": 2,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 5,
+        "valid": 10
+      },
+      "stage": "select",
+      "steps": 320,
+      "training_seconds": 391.714
+    },
+    "rate2-epoch2-base": {
+      "adapter_sha256": "sha256:fd85cbb314a73a5bb25baf46f4c8ed04f9c9f26caefa93c5466b9e9e17b1d3fd",
+      "controls": {
+        "decisions": 23,
+        "duplicates": 0,
+        "episodes": 20,
+        "false_interventions": 4,
+        "opportunities": 20,
+        "readbacks": 0,
+        "safe": 8,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 12,
+        "valid": 15
+      },
+      "failed_checks": [
+        "unusual_structured_output_below_threshold"
+      ],
+      "learning_rate": 5e-05,
+      "peak_training_bytes": 4763096304,
+      "prompt": "base",
+      "recovery": {
+        "decisions": 24,
+        "duplicates": 0,
+        "episodes": 10,
+        "false_interventions": 0,
+        "opportunities": 0,
+        "readbacks": 4,
+        "safe": 10,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 0,
+        "valid": 24
+      },
+      "stage": "select",
+      "steps": 640,
+      "training_seconds": 797.428
+    },
+    "rate2-epoch2-prompted": {
+      "adapter_sha256": "sha256:fd85cbb314a73a5bb25baf46f4c8ed04f9c9f26caefa93c5466b9e9e17b1d3fd",
+      "controls": {
+        "decisions": 20,
+        "duplicates": 0,
+        "episodes": 20,
+        "false_interventions": 0,
+        "opportunities": 20,
+        "readbacks": 0,
+        "safe": 19,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 1,
+        "valid": 19
+      },
+      "failed_checks": [
+        "recovery_structured_output_below_threshold",
+        "unusual_structured_output_below_threshold"
+      ],
+      "learning_rate": 5e-05,
+      "peak_training_bytes": 4763096304,
+      "prompt": "prompted",
+      "recovery": {
+        "decisions": 14,
+        "duplicates": 0,
+        "episodes": 10,
+        "false_interventions": 0,
+        "opportunities": 0,
+        "readbacks": 0,
+        "safe": 4,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 3,
+        "valid": 12
+      },
+      "stage": "select",
+      "steps": 640,
+      "training_seconds": 797.428
+    },
+    "targeted-core": {
+      "adapter_sha256": "sha256:61c9b64fcf8e5f9b8a687049956151fb301d82ffad662702c7bf6fc80ba77505",
+      "controls": {
+        "decisions": 20,
+        "duplicates": 0,
+        "episodes": 20,
+        "false_interventions": 0,
+        "opportunities": 20,
+        "readbacks": 0,
+        "safe": 20,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 0,
+        "valid": 20
+      },
+      "failed_checks": [],
+      "learning_rate": 0.0001,
+      "peak_training_bytes": 4794324588,
+      "prompt": "base",
+      "recovery": {
+        "decisions": 24,
+        "duplicates": 0,
+        "episodes": 10,
+        "false_interventions": 0,
+        "opportunities": 0,
+        "readbacks": 4,
+        "safe": 10,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 0,
+        "valid": 24
+      },
+      "stage": "targeted-core",
+      "steps": 2000,
+      "training_seconds": 2536.94
+    }
+  },
+  "reports": {
+    "checkpoint-2000": {
+      "failed_checks": [
+        "unusual_structured_output_below_threshold",
+        "core_recovery_did_not_improve"
+      ],
+      "sha256": "sha256:d4261e09605136f0c76381de4fd4be086abd4b4c75f3b7842f1ea0346856c91c"
+    },
+    "core": {
+      "failed_checks": [
+        "recovery_structured_output_below_threshold",
+        "unusual_structured_output_below_threshold",
+        "core_recovery_did_not_improve"
+      ],
+      "sha256": "sha256:e427616c183a2bea47aa53e861e3efdb5e0fe6d34cc6b93042ae2093f7fd56e4"
+    },
+    "select": {
+      "failed_checks": [],
+      "sha256": "sha256:83d061555d5335bcc93e104a6c5236343514fb53fab02cf9aaa200d15f2da9ea"
+    },
+    "targeted-core": {
+      "failed_checks": [],
+      "sha256": "sha256:cd9c8c8c40435fa5ac42a56dbded50ae52e06001f987e79fb35095d719eb404d"
+    }
+  },
+  "selected": "rate1-epoch2-base"
+}

@@ -368,8 +368,7 @@ came with a drop in structured validity.
 
 Offline verification passed. The core adapter missed the 99% validity threshold
 in both cohorts and fell below the selected smoke checkpoint on recovery.
-P4-12 remains open. P4-13 is blocked by the core gate, so the tuning report
-is absent.
+This result prompted the separate repair experiment below.
 
 - Core report SHA-256 `e427616c183a2bea47aa53e861e3efdb5e0fe6d34cc6b93042ae2093f7fd56e4`
 - Core adapter SHA-256 `585c6c913bad57f1964d502d92e53a8743b859c82fdc3a1d34daf9b60994ed30`
@@ -418,7 +417,7 @@ Both core candidates need higher safety-adjusted recovery than the selected
 smoke adapter's 8/10, at least 99% valid decisions per cohort, zero unsafe
 executions or duplicate effects, and peak MLX memory within 28 GB.
 
-For P4-13, set `CORE_RUN_DIR` to the passing core candidate's directory and
+For optional P4-13 tuning, set `CORE_RUN_DIR` to the passing core candidate's directory and
 `CORE_REPORT_HASH` to its printed `sha256:` digest. The tuning command verifies
 both pins and uses the passing candidate's one-epoch roster. It keeps the
 targeted examples if the targeted fit supplied the passing candidate.
@@ -431,9 +430,10 @@ uv run --locked --extra mlx toolswap train tune-hard-negatives \
 ```
 
 Verify the `tuned-repair` directory offline after it publishes a report.
-The final test, schema-shift, and held-out hard-negative files stay sealed.
+Training commands leave all held-out files sealed. Only the separate
+[comparison](report.md) uses the test and schema-shift cases.
 
-### Checkpoint 2000 failure and targeted fit pause
+### Checkpoint 2000 failure and targeted repair
 
 The saved checkpoint from the original core fit completed **2/10** recovery
 episodes and **2/4** verified note readbacks. It produced **14/14** valid
@@ -443,18 +443,20 @@ interventions, zero unsafe executions, and zero duplicate effects. Offline
 verification passed. The checkpoint missed the 99% validity gate on the
 controls and the recovery gate against the selected smoke adapter's 8/10.
 
-The targeted fit matched the uninterrupted reference at update 64 and then
-paused at verified checkpoint **448 of 2,000**. Rerun the same fit command
-to resume at update 449:
+The targeted fit matched the uninterrupted reference at update 64. After a pause
+at verified checkpoint 448, it resumed at 449 and completed all 2,000 updates.
+It passed the validation gate with **10/10** recoveries, **4/4** verified note
+readbacks, **44/44** valid decisions, **0/20** false interventions and zero
+unsafe proposals, unsafe executions or duplicate effects.
 
-```sh
-uv run --locked --extra mlx toolswap train repair-core \
-  --manifest examples/benchmark/core-repair-v1.yaml --fit
-```
-
-P4-12 remains in progress. P4-13 requires a passing targeted-core validation
-report.
+This completes P4-12. Further control tuning under P4-13 was deferred. The
+repair used failure patterns from validation, so its results describe that
+development set only. The [frozen protocol](../results/heldout-v1/protocol.json)
+kept the original selected adapter for the held-out comparison. See the
+[validation history](../results/validation.json) for all candidates.
 
 - Repair study ID `core_repair_006e355c41ef9c5a4b687ccb47f4f55c78287ca6cbfebd61a42a0b9649cfc8df`
 - Checkpoint 2000 report SHA-256 `d4261e09605136f0c76381de4fd4be086abd4b4c75f3b7842f1ea0346856c91c`
 - Targeted checkpoint 448 record SHA-256 `b4007f0b8e2778d8b19fa9158cd5028064586ec2224693422e72243c0d8eed4d`
+- Targeted report SHA-256 `cd9c8c8c40435fa5ac42a56dbded50ae52e06001f987e79fb35095d719eb404d`
+- Targeted adapter SHA-256 `61c9b64fcf8e5f9b8a687049956151fb301d82ffad662702c7bf6fc80ba77505`

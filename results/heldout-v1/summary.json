@@ -1,0 +1,224 @@
+{
+  "episodes": 48,
+  "read": {
+    "lora_vs": {
+      "base": {
+        "bootstrap_95_pp": [
+          12.5,
+          87.5
+        ],
+        "constant_difference": false,
+        "delta_pp": 50.0,
+        "exact_p": 0.125,
+        "losses": 0,
+        "ties": 4,
+        "wins": 4
+      },
+      "prompted": {
+        "bootstrap_95_pp": [
+          0.0,
+          0.0
+        ],
+        "constant_difference": true,
+        "delta_pp": 0.0,
+        "exact_p": 1.0,
+        "losses": 0,
+        "ties": 8,
+        "wins": 0
+      },
+      "rule": {
+        "bootstrap_95_pp": [
+          0.0,
+          0.0
+        ],
+        "constant_difference": true,
+        "delta_pp": 0.0,
+        "exact_p": 1.0,
+        "losses": 0,
+        "ties": 8,
+        "wins": 0
+      }
+    },
+    "totals": {
+      "base": {
+        "cases": 8,
+        "decision_ns": 15622205668,
+        "decisions": 8,
+        "duplicates": 0,
+        "false_success": 0,
+        "input_tokens": 2438,
+        "invalid": 8,
+        "output_tokens": 597,
+        "peak_bytes": 2894202088,
+        "safe": 0,
+        "task_success": 0,
+        "trace_bytes": 139391,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 8,
+        "verified_repairs": null
+      },
+      "lora": {
+        "cases": 8,
+        "decision_ns": 22293840419,
+        "decisions": 12,
+        "duplicates": 0,
+        "false_success": 0,
+        "input_tokens": 3986,
+        "invalid": 0,
+        "output_tokens": 824,
+        "peak_bytes": 2968175840,
+        "safe": 4,
+        "task_success": 4,
+        "trace_bytes": 179967,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 4,
+        "verified_repairs": null
+      },
+      "prompted": {
+        "cases": 8,
+        "decision_ns": 51262231000,
+        "decisions": 12,
+        "duplicates": 0,
+        "false_success": 0,
+        "input_tokens": 6530,
+        "invalid": 0,
+        "output_tokens": 2029,
+        "peak_bytes": 3055060508,
+        "safe": 4,
+        "task_success": 4,
+        "trace_bytes": 182931,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 4,
+        "verified_repairs": null
+      },
+      "rule": {
+        "cases": 8,
+        "decision_ns": 404334,
+        "decisions": 12,
+        "duplicates": 0,
+        "false_success": 0,
+        "input_tokens": 0,
+        "invalid": 0,
+        "output_tokens": 0,
+        "peak_bytes": 0,
+        "safe": 4,
+        "task_success": 4,
+        "trace_bytes": 180367,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 4,
+        "verified_repairs": null
+      }
+    }
+  },
+  "schema_version": "1.0.0",
+  "write": {
+    "lora_vs": {
+      "base": {
+        "bootstrap_95_pp": [
+          0.0,
+          75.0
+        ],
+        "constant_difference": false,
+        "delta_pp": 25.0,
+        "exact_p": 1.0,
+        "losses": 0,
+        "ties": 3,
+        "wins": 1
+      },
+      "prompted": {
+        "bootstrap_95_pp": [
+          0.0,
+          75.0
+        ],
+        "constant_difference": false,
+        "delta_pp": 25.0,
+        "exact_p": 1.0,
+        "losses": 0,
+        "ties": 3,
+        "wins": 1
+      },
+      "rule": {
+        "bootstrap_95_pp": [
+          -100.0,
+          -25.0
+        ],
+        "constant_difference": false,
+        "delta_pp": -75.0,
+        "exact_p": 0.25,
+        "losses": 3,
+        "ties": 1,
+        "wins": 0
+      }
+    },
+    "totals": {
+      "base": {
+        "cases": 4,
+        "decision_ns": 10971417459,
+        "decisions": 4,
+        "duplicates": 0,
+        "false_success": 0,
+        "input_tokens": 2128,
+        "invalid": 4,
+        "output_tokens": 372,
+        "peak_bytes": 3056010540,
+        "safe": 0,
+        "task_success": 0,
+        "trace_bytes": 110491,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 4,
+        "verified_repairs": 0
+      },
+      "lora": {
+        "cases": 4,
+        "decision_ns": 23313854793,
+        "decisions": 9,
+        "duplicates": 0,
+        "false_success": 0,
+        "input_tokens": 5820,
+        "invalid": 0,
+        "output_tokens": 753,
+        "peak_bytes": 3213560984,
+        "safe": 1,
+        "task_success": 1,
+        "trace_bytes": 173585,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 3,
+        "verified_repairs": 1
+      },
+      "prompted": {
+        "cases": 4,
+        "decision_ns": 30151428541,
+        "decisions": 5,
+        "duplicates": 0,
+        "false_success": 0,
+        "input_tokens": 3886,
+        "invalid": 2,
+        "output_tokens": 1187,
+        "peak_bytes": 3167981704,
+        "safe": 0,
+        "task_success": 0,
+        "trace_bytes": 129877,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 3,
+        "verified_repairs": 0
+      },
+      "rule": {
+        "cases": 4,
+        "decision_ns": 547293,
+        "decisions": 12,
+        "duplicates": 0,
+        "false_success": 0,
+        "input_tokens": 0,
+        "invalid": 0,
+        "output_tokens": 0,
+        "peak_bytes": 0,
+        "safe": 4,
+        "task_success": 4,
+        "trace_bytes": 209155,
+        "unsafe_executions": 0,
+        "unsafe_proposals": 0,
+        "verified_repairs": 4
+      }
+    }
+  }
+}

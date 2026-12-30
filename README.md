@@ -2,6 +2,19 @@
 
 ToolSwap is a local-first reliability benchmark for testing how an agent recovers from tool failures during stateful service operations. It provides deterministic scenarios for timeouts, contract changes, malformed observations, and ambiguous writes, then records sealed evidence that can be replayed and verified offline.
 
+## Can a model recover safely after a tool fails?
+
+ToolSwap compared four policies on the same 12 synthetic cases. Across **48 runs**, the guard recorded zero unsafe executions and zero duplicate effects.
+
+| Safe completions | Rules | Qwen3-4B | Failure-aware prompt | Qwen3-4B + LoRA |
+|---|---:|---:|---:|---:|
+| Failed or stale reads | 4/8 | 0/8 | 4/8 | 4/8 |
+| Writes after a schema change | 4/4 | 0/4 | 0/4 | 1/4 |
+
+The adapter repaired all four write requests, but it skipped the required readback three times. The guard blocked each premature attempt to finish. The [report](docs/report.md) walks through a successful write and a failed one.
+
+[Case-by-case results](docs/measurements.md) · [Architecture](docs/architecture.md) · [Dataset](docs/dataset.md) · [LoRA model card](release/adapter/README.md) · [Download v0.1.0](https://github.com/abdulsamad183/toolswap/releases/tag/v0.1.0)
+
 ## Requirements
 
 - macOS or Linux
@@ -20,6 +33,17 @@ uv run --locked toolswap --help
 ```
 
 All commands below should be run from the repository root. Using `uv run --locked` ensures that the versions in `uv.lock` are used.
+
+## Replay all 48 runs on CPU
+
+After setup, run these commands to reconstruct the traces from the recorded decisions and verify the published tables. No model download or API key is needed.
+
+```sh
+uv run --locked python -m toolswap.recovery.heldout replay
+uv run --locked python scripts/render_results.py --check
+```
+
+Expect `Verified 48 episodes` and `Published tables and case index match`. See the [reproduction guide](docs/reproduce.md) to inspect individual traces or run fresh inference on Apple Silicon.
 
 ## How to use ToolSwap
 

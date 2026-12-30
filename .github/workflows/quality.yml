@@ -20,3 +20,33 @@ jobs:
           version: "0.13.6"
       - run: uv sync --locked
       - run: bash scripts/check.sh
+      - name: Replay published decisions and verify tables on CPU
+        run: |
+          uv run --locked python -m toolswap.recovery.heldout replay
+          uv run --locked python scripts/render_results.py --check
+          (cd release/adapter && shasum -a 256 -c SHA256SUMS)
+
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/tags/v0.1.0'
+    needs: quality
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Package the selected adapter and public study
+        run: |
+          (cd release/adapter && sha256sum -c SHA256SUMS && zip -X ../../toolswap-lora.zip LICENSE README.md adapters.safetensors adapter_config.json SHA256SUMS)
+          (cd results/heldout-v1 && sha256sum -c SHA256SUMS)
+          zip -X toolswap-results.zip results/heldout-v1/* results/validation.json docs/{report,measurements,reproduce,dataset,architecture,faults}.md release/adapter/README.md LICENSE
+          sha256sum toolswap-lora.zip toolswap-results.zip > SHA256SUMS
+      - name: Publish tagged results and weights
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "ToolSwap v0.1.0 — Recovery benchmark" \
+            --notes "48 paired runs on 12 synthetic cases. [Study report]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/report.md) · [Offline replay and MLX instructions]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/reproduce.md). The adapter requires the pinned Qwen3-4B base model." \
+            toolswap-lora.zip toolswap-results.zip SHA256SUMS
