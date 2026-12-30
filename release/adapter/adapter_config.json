@@ -1,0 +1,1 @@
+{"batch_size":1,"fine_tune_type":"lora","grad_accumulation_steps":1,"iters":640,"learning_rate":0.0001,"lora_parameters":{"dropout":0.0,"keys":["self_attn.q_proj","self_attn.v_proj"],"rank":8,"scale":20.0},"mask_prompt":true,"max_seq_length":2048,"model":"Qwen/Qwen3-4B","num_layers":4,"optimizer":"adam","seed":0}

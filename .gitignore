@@ -15,4 +15,5 @@ dist/
 /models/
 /adapters/
 *.safetensors
+!/release/adapter/adapters.safetensors
 *.gguf
